@@ -1,89 +1,49 @@
 """Custom exceptions for to_tool_manager.
 
-All package exceptions inherit from TTMError to allow
-generic catching and subtype discrimination.
+All package exceptions inherit from :class:`TTMError`, so a single
+``except TTMError`` catches them all while concrete subclasses allow
+finer discrimination.
 
-Hierarchy:
+Hierarchy::
+
     TTMError
-    ├── ConfigurationError
-    │   ├── InvalidResourceTypeError
-    │   └── SelfDisableMiddlewareError
-    ├── ServiceError
-    │   ├── ServiceNotFoundError
-    │   ├── ServiceAlreadyRegisteredError
-    │   └── DependencyNotSetError
-    ├── ModuleError
-    │   ├── ModuleAlreadyRegisteredError
-    │   │   └── SubAgentAlreadyRegisteredError
-    │   └── SubAgentNameRequiredError
-    ├── AgentError
-    │   ├── AgentNotBuiltError
-    │   └── AgentAlreadyBuiltError
-    ├── MiddlewareError
-    │   ├── MiddlewareNotInitializedError
-    │   └── MiddlewareTargetMismatchError
-    └── BuilderError
-        ├── ToToolManagerAlreadyRegisteredError
-        ├── ToToolManagerNotFoundError
-        └── FastMCPNotInstalledError
+    |- ConfigurationError
+    |   |- InvalidSourceError
+    |   |- UnknownEntityMethodError
+    |   |- ToolNameConflictError
+    |   `- SelfDisableMiddlewareError
+    |- ServiceError
+    |- MiddlewareError
+    |   `- InvalidMiddlewareError
+    `- HitlError
+        `- InvalidApprovalDecisionError
 """
 
 from to_tool_manager.exception._ttm_error import TTMError
 from to_tool_manager.exception.configuration import (
     ConfigurationError,
-    InvalidResourceTypeError,
+    InvalidSourceError,
     SelfDisableMiddlewareError,
+    ToolNameConflictError,
+    UnknownEntityMethodError,
 )
-from to_tool_manager.exception.service import (
-    ServiceError,
-    ServiceNotFoundError,
-    ServiceAlreadyRegisteredError,
-    DependencyNotSetError,
-)
-from to_tool_manager.exception.module import (
-    ModuleError,
-    ModuleAlreadyRegisteredError,
-    SubAgentAlreadyRegisteredError,
-    SubAgentNameRequiredError,
-)
-from to_tool_manager.exception.agent import (
-    AgentError,
-    AgentNotBuiltError,
-    AgentAlreadyBuiltError,
-)
+from to_tool_manager.exception.hitl import HitlError, InvalidApprovalDecisionError
 from to_tool_manager.exception.middleware import (
+    InvalidMiddlewareError,
     MiddlewareError,
-    MiddlewareNotInitializedError,
-    MiddlewareTargetMismatchError,
 )
-from to_tool_manager.exception.builder import (
-    BuilderError,
-    ToToolManagerAlreadyRegisteredError,
-    ToToolManagerNotFoundError,
-    FastMCPNotInstalledError,
-)
+from to_tool_manager.exception.service import ServiceError
 
 __all__ = [
     "TTMError",
     "ConfigurationError",
-    "InvalidResourceTypeError",
+    "InvalidSourceError",
+    "UnknownEntityMethodError",
+    "ToolNameConflictError",
     "SelfDisableMiddlewareError",
     "ServiceError",
-    "ServiceNotFoundError",
-    "ServiceAlreadyRegisteredError",
-    "DependencyNotSetError",
-    "ModuleError",
-    "ModuleAlreadyRegisteredError",
-    "SubAgentAlreadyRegisteredError",
-    "SubAgentNameRequiredError",
-    "AgentError",
-    "AgentNotBuiltError",
-    "AgentAlreadyBuiltError",
     "MiddlewareError",
-    "MiddlewareNotInitializedError",
-    "MiddlewareTargetMismatchError",
-    "BuilderError",
-    "ToToolManagerAlreadyRegisteredError",
-    "ToToolManagerNotFoundError",
-    "FastMCPNotInstalledError",
+    "InvalidMiddlewareError",
+    "HitlError",
+    "InvalidApprovalDecisionError",
 ]

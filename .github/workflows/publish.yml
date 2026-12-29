@@ -1,6 +1,6 @@
 name: Publish to PyPI
 
-# Trigger: pushing a version tag (`v0.9.6`). Publishing is deliberately NOT
+# Trigger: pushing a version tag (`v1.0.0`). Publishing is deliberately NOT
 # wired to push/PR events — a release must be an explicit, human-initiated act.
 #
 # Trusted Publishing (OIDC): PyPI has a pending publisher registered for this
@@ -45,13 +45,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      # `--all-groups` is required: the MCP contract tests need the `fastmcp`
-      # group. Without it `uv sync` still installs `fastmcp-slim[client]`
-      # (transitively, via pydantic-ai-slim), which provides the `fastmcp`
-      # module but not its `[server]` extra — so `to_mcp_tool()` fails with
-      # FastMCPNotInstalledError and 14 tests go red.
       - name: Install dependencies
-        run: uv sync --extra pydantic-ai --all-groups
+        run: uv sync
 
       - name: Run tests
         run: uv run pytest -q

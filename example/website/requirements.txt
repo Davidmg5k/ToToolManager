@@ -1,0 +1,11 @@
+# Website example dependencies (pip alternative to uv).
+# With uv, just run from this directory:
+#   uv run main.py
+# With pip, install from this directory:
+#   pip install -r requirements.txt
+#   python main.py
+fastapi>=0.115
+uvicorn>=0.30
+sse-starlette>=2.1
+# to-tool-manager from this repository (editable):
+-e ../..

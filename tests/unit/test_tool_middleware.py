@@ -1,3 +1,5 @@
+import pytest
+
 from to_tool_manager.infra.types.main.service import Include, Exclude
 from tests.conftest import ConcreteToolMiddleware
 
@@ -126,3 +128,41 @@ class TestToolMiddlewareDispatch:
             pass
         mw = MyFilter()
         assert mw.name == "MyFilter"
+
+
+class TestToolMiddlewareValidation:
+    """Invalid filter arguments are rejected with clear errors."""
+
+    def test_include_rejects_bare_string(self):
+        with pytest.raises(TypeError, match="not a string"):
+            ConcreteToolMiddleware(include="create")
+
+    def test_exclude_rejects_bare_string(self):
+        with pytest.raises(TypeError, match="not a string"):
+            ConcreteToolMiddleware(exclude="delete")
+
+    def test_include_rejects_non_iterable(self):
+        with pytest.raises(TypeError, match="iterable of method names"):
+            ConcreteToolMiddleware(include=123)  # type: ignore[arg-type]
+
+    def test_exclude_rejects_non_iterable(self):
+        with pytest.raises(TypeError, match="iterable of method names"):
+            ConcreteToolMiddleware(exclude=42)  # type: ignore[arg-type]
+
+
+class TestFilterWrappers:
+    """Include / Exclude behave as sized iterables."""
+
+    def test_include_iterates_and_reports_length(self):
+        from to_tool_manager import Include
+
+        wrapper = Include(include=["create", "update"])
+        assert list(wrapper) == ["create", "update"]
+        assert len(wrapper) == 2
+
+    def test_exclude_iterates_and_reports_length(self):
+        from to_tool_manager import Exclude
+
+        wrapper = Exclude(exclude=["delete"])
+        assert list(wrapper) == ["delete"]
+        assert len(wrapper) == 1

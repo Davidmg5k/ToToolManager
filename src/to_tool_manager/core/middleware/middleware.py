@@ -1,56 +1,135 @@
+"""Decorator-style middleware for tool calls.
+
+Two classes are provided:
+
+- :class:`Middleware`: abstract base class. Subclass it and implement
+  :meth:`dispatch`; calling an instance with a function returns an async
+  wrapper that routes every call through ``dispatch``.
+- :class:`ToolMiddleware`: same as ``Middleware`` plus ``include`` /
+  ``exclude`` method-name filters.
+
+Usage::
+
+    class Audit(Middleware):
+        async def dispatch(self, func, /, *args, **kw):
+            print("before", args, kw)
+            result = await func(*args, **kw)
+            print("after", result)
+            return result
+
+    wrapped = Audit()(my_tool)
+    await wrapped(1, 2)
+"""
+
 from __future__ import annotations
 
 import inspect
-from functools import wraps
-from typing import Any, Callable, Sequence
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable
+from functools import wraps
+from typing import Any
 
-from pydantic_graph import BaseNode, End, GraphRunContext
-from pydantic_graph.basenode import StateT, DepsT, NodeRunEndT
-
-from to_tool_manager.infra.types.main.service import Include, Exclude
+from to_tool_manager.infra.types.main.service import Exclude, Include
 from to_tool_manager.infra.types.main.signature import MethodsType
 
 
+def _normalize_names(
+    value: MethodsType | Include | Exclude | Iterable[str] | None,
+    *,
+    parameter: str,
+) -> frozenset[str] | None:
+    """Convert an include/exclude argument into a frozenset of names.
+
+    ``Include`` and ``Exclude`` wrappers are iterables of names, so they are
+    accepted wherever a plain iterable is.
+
+    Raises:
+        TypeError: If a bare string is passed (a common mistake that would
+            otherwise be split into single-character names) or if the value
+            is not iterable.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)):
+        raise TypeError(
+            f"'{parameter}' must be an iterable of method names, not a string."
+        )
+    try:
+        return frozenset(value)
+    except TypeError as exc:
+        raise TypeError(
+            f"'{parameter}' must be an iterable of method names, got {type(value).__name__}."
+        ) from exc
+
+
 class Middleware(ABC):
-    """Base middleware. Override dispatch to intercept tool calls."""
+    """Base middleware. Override :meth:`dispatch` to intercept tool calls.
+
+    Calling an instance with a function decorates it::
+
+        wrapped = MyMiddleware()(func)
+
+    The returned wrapper is always ``async`` and routes through
+    :meth:`dispatch`, which receives an awaitable callable for both sync and
+    async targets. The original metadata and signature are preserved
+    (``functools.wraps``), so pydantic-ai still derives the correct schema
+    from the wrapped function.
+
+    The concrete class name becomes :attr:`name`, which is what
+    ``disable_middlewares`` matches on services.
+    """
 
     _middleware_name: str = ""
 
-    def __init_subclass__(cls, **kw: Any) -> None:
-        super().__init_subclass__(**kw)
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
         if "_middleware_name" not in cls.__dict__:
             cls._middleware_name = cls.__name__
 
-    def __call__(self, func):
-        is_async_func = inspect.iscoroutinefunction(func)
+    def __call__(self, func: Callable[..., Any]) -> Callable[..., Any]:
+        """Return an async wrapper that sends every call through ``dispatch``.
 
-        async def _to_awaitable(*args, **kwargs):
+        Precondition: ``func`` is callable (sync or async).
+        Postcondition: the returned wrapper is a coroutine function with the
+        same ``__name__``, ``__doc__``, annotations and signature as ``func``.
+
+        Args:
+            func: Function or bound method to wrap.
+
+        Returns:
+            The decorated async wrapper.
+        """
+
+        async def _invoke(*args: Any, **kwargs: Any) -> Any:
             result = func(*args, **kwargs)
             if inspect.isawaitable(result):
                 return await result
             return result
 
-        if is_async_func:
-            @wraps(func)
-            async def async_wrapper(*args, **kwargs):
-                return await self.dispatch(func, *args, **kwargs)
-            return async_wrapper
-        else:
-            @wraps(func)
-            async def sync_wrapper(*args, **kwargs):
-                result = self.dispatch(_to_awaitable, *args, **kwargs)
-                if inspect.isawaitable(result):
-                    return await result
-                return result
-            return sync_wrapper
+        @wraps(func)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            result = self.dispatch(_invoke, *args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+        return wrapper
 
     @staticmethod
-    async def call_func(func: Callable, *args: Any, **kwargs: Any) -> Any:
-        """Helper to call sync or async from dispatch.
+    async def call_func(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Await a sync or async callable.
 
-        Usage in dispatch:
+        Helper to invoke a sync-or-async target from inside ``dispatch``::
+
             return await self.call_func(func, *args, **kwargs)
+
+        Args:
+            func: Callable to invoke.
+            *args: Positional arguments forwarded to ``func``.
+            **kwargs: Keyword arguments forwarded to ``func``.
+
+        Returns:
+            The resolved return value of ``func``.
         """
         result = func(*args, **kwargs)
         if inspect.isawaitable(result):
@@ -59,32 +138,53 @@ class Middleware(ABC):
 
     @property
     def name(self) -> str:
+        """Middleware name, defaulting to the concrete class name."""
         return self._middleware_name
 
     @abstractmethod
     async def dispatch(self, func: Callable[..., Any], /, *args: Any, **kw: Any) -> Any:
+        """Intercept a call to ``func``.
+
+        Precondition: ``func`` is awaitable, so ``await func(*args, **kw)``
+        works for both sync and async targets.
+        Postcondition: returns the result that reaches the caller (possibly
+        transformed, short-circuited or replaced by an error).
+
+        Args:
+            func: Awaitable callable wrapping the original target.
+            *args: Positional arguments of the tool call.
+            **kw: Keyword arguments of the tool call.
+        """
         ...
 
 
 class ToolMiddleware(Middleware):
-    """Middleware with method-level filtering via include/exclude.
+    """Middleware with method-name filtering via ``include`` / ``exclude``.
 
-    Subclass and override ``dispatch`` just like ``Middleware``.
-    The ``include`` / ``exclude`` filters are checked at dispatch-table
-    build time: methods that don't pass are excluded entirely so the
-    LLM never sees them.
+    Subclass and override :meth:`dispatch` exactly like :class:`Middleware`.
+
+    The filters decide whether the middleware wraps a given method at build
+    time; methods that are not allowed simply skip this middleware and remain
+    available without it.
+
+    Rules:
+
+    - ``include`` takes priority over ``exclude``: when ``include`` is set,
+      only the listed methods pass and ``exclude`` is ignored.
+    - When only ``exclude`` is set, every method except the listed ones passes.
+    - When neither is set, every method passes.
 
     Usage::
 
-        class MyToolFilter(ToolMiddleware):
+        class Audit(ToolMiddleware):
             async def dispatch(self, func, /, *args, **kw):
-                print(f"Calling {func}")
                 return await func(*args, **kw)
 
         svc = Service(
             name="Order",
             service=Order,
-            middlewares=[MyToolFilter(include=["create", "list"])],
+            instructions="Order management",
+            middleware=[Audit(include=["create", "list"])],
         )
     """
 
@@ -95,159 +195,44 @@ class ToolMiddleware(Middleware):
         include: MethodsType | Include | None = None,
         exclude: MethodsType | Exclude | None = None,
     ) -> None:
+        """Initialize the filters.
+
+        Args:
+            include: Only these method names are intercepted.
+            exclude: Every method except these names is intercepted.
+
+        Raises:
+            TypeError: If ``include`` or ``exclude`` is a bare string.
+        """
         super().__init__()
-        self.__include = include
-        self.__exclude = exclude
+        self.__include = _normalize_names(include, parameter="include")
+        self.__exclude = _normalize_names(exclude, parameter="exclude")
 
     @property
     def include(self) -> frozenset[str] | None:
-        """Returns frozenset of included methods, or None.
-
-        Precondition: __include was initialized in __init__
-        Postcondition: returns frozenset[str] or None
-        """
-        if self.__include is None:
-            return None
-        if isinstance(self.__include, frozenset):
-            return self.__include
-        if isinstance(self.__include, Include):
-            return frozenset(self.__include.include)
-        return frozenset(self.__include)
+        """Included method names as a frozenset, or ``None`` when unset."""
+        return self.__include
 
     @property
     def exclude(self) -> frozenset[str] | None:
-        """Returns frozenset of excluded methods, or None.
-
-        Precondition: __exclude was initialized in __init__
-        Postcondition: returns frozenset[str] or None
-        """
-        if self.__exclude is None:
-            return None
-        if isinstance(self.__exclude, frozenset):
-            return self.__exclude
-        if isinstance(self.__exclude, Exclude):
-            return frozenset(self.__exclude.exclude)
-        return frozenset(self.__exclude)
+        """Excluded method names as a frozenset, or ``None`` when unset."""
+        return self.__exclude
 
     def is_allowed(self, method_name: str) -> bool:
-        """Checks if a method is allowed.
+        """Return whether the middleware should wrap ``method_name``.
 
-        Precondition: method_name is a str
-        Postcondition: returns True if the method is allowed
+        Precondition: ``method_name`` is a string.
+        Postcondition: ``True`` if the middleware applies to the method.
 
-        Rules:
-        - If include is defined, method_name must be in include
-        - If exclude is defined, method_name must not be in exclude
-        - include takes priority over exclude
+        Args:
+            method_name: Name of the method being bound.
+
+        Returns:
+            ``True`` when the method passes the filters.
         """
         # include takes priority over exclude
         if self.__include is not None:
-            include_set = self.include
-            if include_set is not None:
-                return method_name in include_set
-
+            return method_name in self.__include
         if self.__exclude is not None:
-            exclude_set = self.exclude
-            if exclude_set is not None:
-                return method_name not in exclude_set
-
+            return method_name not in self.__exclude
         return True
-
-
-class NodeMiddleware(ABC):
-    """Base middleware for node transitions in pydantic_graph.
-
-    Intercepts the node->node transition before the next node
-    executes. Can approve or block the transition.
-
-    Usage::
-
-        class AuthMiddleware(NodeMiddleware):
-            async def before_transition(self, source_id, target_id, state):
-                if target_id == "AdminNode":
-                    return await self._check_permission(state)
-                return True
-    """
-
-    _middleware_name: str = ""
-
-    def __init_subclass__(cls, **kw: Any) -> None:
-        super().__init_subclass__(**kw)
-        if "_middleware_name" not in cls.__dict__:
-            cls._middleware_name = cls.__name__
-
-    @property
-    def name(self) -> str:
-        return self._middleware_name
-
-    async def before_transition(
-        self,
-        source_node_id: str | None,
-        target_node_id: str,
-        state: Any,
-    ) -> bool:
-        """Pre-transition hook. Decides if the transition proceeds.
-
-        Precondition: source_node_id can be None (from start),
-                      target_node_id is the target node
-        Postcondition: returns True if approved, False if blocked
-        """
-        return True
-
-    async def before_run(
-        self,
-        node: BaseNode[Any, Any, Any],
-        ctx: GraphRunContext[Any, Any],
-    ) -> None:
-        """Pre-execution hook (for NodeWrapper). Modify state before the node runs."""
-        ...
-
-    async def after_run(
-        self,
-        node: BaseNode[Any, Any, Any],
-        ctx: GraphRunContext[Any, Any],
-        next_node: BaseNode[Any, Any, Any] | End[Any],
-    ) -> BaseNode[Any, Any, Any] | End[Any]:
-        """Post-execution hook (for NodeWrapper). Decide if the transition proceeds."""
-        return next_node
-
-
-class NodeWrapper(BaseNode[StateT, DepsT, NodeRunEndT]):
-    """Wrapper that applies a chain of NodeMiddleware to a node.
-
-    Works as a class: pydantic_graph instantiates nodes without arguments,
-    so the wrapped_node_type and middlewares are stored as
-    class-level attributes in dynamic subclasses.
-
-    Usage::
-
-        # Create wrapper as a class
-        WrappedMyNode = type(
-            "WrappedMyNode",
-            (NodeWrapper,),
-            {"_wrapped_node_type": MyNode, "_middlewares_attr": [my_mw]},
-        )
-
-        # Use in graph
-        graph = Graph(nodes=[WrappedMyNode, ...])
-    """
-
-    _wrapped_node_type: type[BaseNode[Any, Any, Any]]
-    _middlewares_attr: Sequence[NodeMiddleware]
-
-    async def run(
-        self,
-        ctx: GraphRunContext[StateT, DepsT],
-    ) -> BaseNode[StateT, DepsT, Any] | End[NodeRunEndT]:
-        wrapped = self._wrapped_node_type()
-        middlewares = self._middlewares_attr
-
-        for mw in middlewares:
-            await mw.before_run(wrapped, ctx)
-
-        next_node = await wrapped.run(ctx)
-
-        for mw in reversed(middlewares):
-            next_node = await mw.after_run(wrapped, ctx, next_node)
-
-        return next_node

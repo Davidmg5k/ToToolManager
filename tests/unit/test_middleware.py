@@ -1,208 +1,155 @@
+"""Tests for the base Middleware class."""
+
+from __future__ import annotations
+
 import asyncio
-from to_tool_manager.core.middleware.middleware import (
-    Middleware,
-    NodeMiddleware,
-    NodeWrapper,
-)
+import inspect
+
+import pytest
+
+from to_tool_manager import Middleware
 from tests.conftest import ConcreteToolMiddleware
 
 
-class ConcreteMiddleware(Middleware):
-    """Concrete middleware for testing."""
+class Recorder(Middleware):
+    """Middleware that records calls in a log list."""
+
+    def __init__(self, log: list) -> None:
+        self.log = log
 
     async def dispatch(self, func, /, *args, **kw):
-        return await func(*args, **kw)
+        self.log.append(("in", args, kw))
+        result = await func(*args, **kw)
+        self.log.append(("out", result))
+        return result
 
 
-class SyncDispatchMiddleware(Middleware):
-    """Middleware with a synchronous dispatch (returns value directly)."""
+class TestMiddlewareBasics:
+    def test_is_abstract(self):
+        with pytest.raises(TypeError):
+            Middleware()  # type: ignore[abstract]
 
-    def dispatch(self, func, /, *args, **kw):
-        return "direct-result"
+    def test_name_defaults_to_class_name(self):
+        middleware = ConcreteToolMiddleware()
+        assert middleware.name == "ConcreteToolMiddleware"
 
+    def test_name_from_subclass(self):
+        class MyFilter(ConcreteToolMiddleware):
+            pass
 
-class TestMiddleware:
-    """Tests for the base Middleware class."""
+        assert MyFilter().name == "MyFilter"
 
-    def test_name_property(self):
-        """Middleware has name"""
-        middleware = ConcreteMiddleware()
-        assert middleware.name == "ConcreteMiddleware"
+    def test_explicit_middleware_name_is_kept(self):
+        class Renamed(Middleware):
+            _middleware_name = "custom-name"
+
+            async def dispatch(self, func, /, *args, **kw):
+                return await func(*args, **kw)
+
+        assert Renamed().name == "custom-name"
 
     def test_call_returns_callable(self):
-        """__call__ returns a callable"""
-        middleware = ConcreteMiddleware()
-
-        async def mock_func(a, b):
-            return "result"
-
-        wrapped = middleware(mock_func)
+        middleware = ConcreteToolMiddleware()
+        wrapped = middleware(lambda: "value")
         assert callable(wrapped)
 
-    def test_call_wraps_async_func_and_executes(self):
-        """__call__ wraps an async func and dispatch runs it (middleware.py:37)."""
-        middleware = ConcreteMiddleware()
+    def test_wraps_sync_function_and_awaits_result(self):
+        middleware = ConcreteToolMiddleware()
 
-        async def mock_func(a, b):
-            return f"result-{a}-{b}"
+        async def run():
+            return await middleware(lambda a, b: a + b)(1, 2)
 
-        wrapped = middleware(mock_func)
-        assert asyncio.run(wrapped(1, 2)) == "result-1-2"
+        assert asyncio.run(run()) == 3
 
-    def test_call_wraps_sync_func_and_executes(self):
-        """__call__ wraps a sync func; sync path returns its result (middleware.py:32)."""
-        middleware = ConcreteMiddleware()
+    def test_wraps_async_function(self):
+        middleware = ConcreteToolMiddleware()
 
-        def mock_func(a, b):
-            return f"sync-{a}-{b}"
+        async def target(a, b):
+            return a * b
 
-        wrapped = middleware(mock_func)
-        assert asyncio.run(wrapped(1, 2)) == "sync-1-2"
+        async def run():
+            return await middleware(target)(3, 4)
 
-    def test_call_awaits_sync_func_returning_awaitable(self):
-        """_to_awaitable awaits a sync func that returns an awaitable (middleware.py:31)."""
-        middleware = ConcreteMiddleware()
+        assert asyncio.run(run()) == 12
 
-        def mock_func():
-            async def inner():
-                return "inner-result"
-            return inner()
+    def test_dispatch_receives_args_and_kwargs(self):
+        log: list = []
+        middleware = Recorder(log)
 
-        wrapped = middleware(mock_func)
-        assert asyncio.run(wrapped()) == "inner-result"
+        async def target(x, y=0):
+            return x + y
 
-    def test_call_sync_dispatch_returns_direct_value(self):
-        """sync_wrapper returns the dispatch result when not awaitable (middleware.py:43-45)."""
-        middleware = SyncDispatchMiddleware()
+        result = asyncio.run(middleware(target)(1, y=2))
 
-        def mock_func():
-            return "ignored"
+        assert result == 3
+        assert log[0] == ("in", (1,), {"y": 2})
+        assert log[1] == ("out", 3)
 
-        wrapped = middleware(mock_func)
-        assert asyncio.run(wrapped()) == "direct-result"
+    def test_dispatch_can_transform_result(self):
+        class Doubler(Middleware):
+            async def dispatch(self, func, /, *args, **kw):
+                return (await func(*args, **kw)) * 2
 
+        assert asyncio.run(Doubler()(lambda x: x)(5)) == 10
 
-class TestToolMiddleware:
-    """Tests for the ToolMiddleware class."""
+    def test_dispatch_can_short_circuit(self):
+        calls: list = []
 
-    def test_include_filters_methods(self):
-        """include only allows listed methods"""
-        mw = ConcreteToolMiddleware(include=["create", "update"])
-        assert mw.is_allowed("create") == True
-        assert mw.is_allowed("update") == True
-        assert mw.is_allowed("get") == False
-        assert mw.is_allowed("delete") == False
+        class Blocker(Middleware):
+            async def dispatch(self, func, /, *args, **kw):
+                return "blocked"
 
-    def test_exclude_filters_methods(self):
-        """exclude excludes listed methods"""
-        mw = ConcreteToolMiddleware(exclude=["delete"])
-        assert mw.is_allowed("create") == True
-        assert mw.is_allowed("get") == True
-        assert mw.is_allowed("delete") == False
+        async def target():
+            calls.append(True)
+            return "ran"
 
-    def test_include_takes_priority(self):
-        """include takes priority over exclude"""
-        mw = ConcreteToolMiddleware(include=["create"], exclude=["create"])
-        assert mw.is_allowed("create") == True
+        assert asyncio.run(Blocker()(target)()) == "blocked"
+        assert calls == []
 
-    def test_no_filters_allows_all(self):
-        """Without filters, all methods are allowed"""
-        mw = ConcreteToolMiddleware()
-        assert mw.is_allowed("create") == True
-        assert mw.is_allowed("get") == True
-        assert mw.is_allowed("delete") == True
+    def test_sync_dispatch_is_supported(self):
+        class SyncDispatch(Middleware):
+            def dispatch(self, func, /, *args, **kw):
+                return "direct-result"
 
-    def test_include_property_returns_frozenset(self):
-        """property include returns frozenset"""
-        mw = ConcreteToolMiddleware(include=["create", "update"])
-        assert isinstance(mw.include, frozenset)
-        assert mw.include == frozenset({"create", "update"})
+        async def target():
+            return "ran"
 
-    def test_exclude_property_returns_frozenset(self):
-        """property exclude returns frozenset"""
-        mw = ConcreteToolMiddleware(exclude=["delete"])
-        assert isinstance(mw.exclude, frozenset)
-        assert mw.exclude == frozenset({"delete"})
+        assert asyncio.run(SyncDispatch()(target)()) == "direct-result"
 
-    def test_include_property_none_when_not_set(self):
-        """property include is None when not set"""
-        mw = ConcreteToolMiddleware()
-        assert mw.include is None
+    def test_preserves_function_metadata_and_signature(self):
+        class Docs(Middleware):
+            async def dispatch(self, func, /, *args, **kw):
+                return await func(*args, **kw)
 
-    def test_exclude_property_none_when_not_set(self):
-        """property exclude is None when not set"""
-        mw = ConcreteToolMiddleware()
-        assert mw.exclude is None
+        def target(a: int, b: str = "x") -> bool:
+            """Target docstring."""
+            return True
+
+        wrapped = Docs()(target)
+
+        assert wrapped.__name__ == "target"
+        assert wrapped.__doc__ == "Target docstring."
+        sig = inspect.signature(wrapped)
+        assert list(sig.parameters) == ["a", "b"]
+        assert sig.parameters["b"].default == "x"
+
+    def test_tool_with_parameter_named_func_is_supported(self):
+        """dispatch's first parameter is positional-only, so tools may use 'func'."""
+        middleware = ConcreteToolMiddleware()
+
+        def target(func: str) -> str:
+            return f"got {func}"
+
+        assert asyncio.run(middleware(target)(func="name")) == "got name"
 
 
-class RecordingNodeMiddleware(NodeMiddleware):
-    """NodeMiddleware that records hook calls."""
+class TestCallFunc:
+    def test_awaits_sync_callable(self):
+        result = asyncio.run(Middleware.call_func(lambda a, b=0: a + b, 1, b=2))
+        assert result == 3
 
-    def __init__(self):
-        self.before_run_calls = 0
-        self.after_run_calls = 0
+    def test_awaits_async_callable(self):
+        async def target(x):
+            return x * 2
 
-    async def before_run(self, node, ctx):
-        self.before_run_calls += 1
-
-    async def after_run(self, node, ctx, next_node):
-        self.after_run_calls += 1
-        return next_node
-
-
-class PassiveNodeMiddleware(NodeMiddleware):
-    """NodeMiddleware that does NOT override after_run (uses default)."""
-
-
-class SimpleNode:
-    """Simple node that returns an End marker."""
-
-    def __init__(self):
-        self.result = "done"
-
-    async def run(self, ctx):
-        from pydantic_graph import End
-        return End(self.result)
-
-
-class TestNodeMiddleware:
-    """Tests for the NodeMiddleware base class."""
-
-    def test_name_property(self):
-        """NodeMiddleware.name returns the class name (middleware.py:181)."""
-        mw = RecordingNodeMiddleware()
-        assert mw.name == "RecordingNodeMiddleware"
-
-    def test_before_transition_default_true(self):
-        """before_transition returns True by default (middleware.py:195)."""
-        mw = RecordingNodeMiddleware()
-        assert asyncio.run(mw.before_transition("source", "target", None)) is True
-
-    def test_after_run_default_returns_next_node(self):
-        """after_run returns the next node by default (middleware.py:212)."""
-        from pydantic_graph import End
-
-        mw = PassiveNodeMiddleware()
-        end = End("done")
-        result = asyncio.run(mw.after_run(SimpleNode(), None, end))
-        assert result is end
-
-
-class TestNodeWrapper:
-    """Tests for the NodeWrapper class."""
-
-    def test_run_applies_middlewares_around_node(self):
-        """NodeWrapper.run calls before_run/after_run around the node (middleware.py:242-253)."""
-        from pydantic_graph import End, GraphRunContext
-
-        mw = RecordingNodeMiddleware()
-        WrappedNode = type(
-            "WrappedNode",
-            (NodeWrapper,),
-            {"_wrapped_node_type": SimpleNode, "_middlewares_attr": [mw]},
-        )
-        ctx = GraphRunContext(state=None, deps=None)
-        result = asyncio.run(WrappedNode().run(ctx))
-        assert isinstance(result, End)
-        assert mw.before_run_calls == 1
-        assert mw.after_run_calls == 1
+        assert asyncio.run(Middleware.call_func(target, 5)) == 10

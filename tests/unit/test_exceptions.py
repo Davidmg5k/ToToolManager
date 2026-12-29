@@ -1,219 +1,106 @@
-"""Unit tests for the exception hierarchy and type-wrapper dataclasses.
-
-Requirement: R-EXC-001 (unified TTMError hierarchy and message contracts)
-Targets: src/to_tool_manager/exception/*.py, src/to_tool_manager/infra/types/main/service.py
-"""
+"""Tests for the exception hierarchy and messages."""
 
 from __future__ import annotations
 
 import pytest
 
-from to_tool_manager.exception import (
-    AgentAlreadyBuiltError,
-    AgentError,
-    AgentNotBuiltError,
-    BuilderError,
+from to_tool_manager import (
     ConfigurationError,
-    DependencyNotSetError,
-    InvalidResourceTypeError,
+    HitlError,
+    InvalidApprovalDecisionError,
+    InvalidMiddlewareError,
+    InvalidSourceError,
     MiddlewareError,
-    MiddlewareNotInitializedError,
-    MiddlewareTargetMismatchError,
-    ModuleAlreadyRegisteredError,
-    ModuleError,
     SelfDisableMiddlewareError,
-    ServiceAlreadyRegisteredError,
     ServiceError,
-    ServiceNotFoundError,
+    ToolNameConflictError,
     TTMError,
-    ToToolManagerAlreadyRegisteredError,
-    ToToolManagerNotFoundError,
+    UnknownEntityMethodError,
 )
-from to_tool_manager.exception._ttm_error import TTMError as TTMErrorDirect
-from to_tool_manager.infra.types.main.service import Exclude, Include
 
 
-class TestTTMError:
-    """Tests for the root exception."""
-
-    def test_all_package_exceptions_derive_from_ttm_error(self):
-        """Every public exception is a TTMError (unified catchability)."""
-        exceptions = [
-            ConfigurationError,
-            InvalidResourceTypeError,
-            SelfDisableMiddlewareError,
-            ServiceError,
-            ServiceNotFoundError,
-            ServiceAlreadyRegisteredError,
-            DependencyNotSetError,
-            ModuleError,
-            ModuleAlreadyRegisteredError,
-            AgentError,
-            AgentNotBuiltError,
-            AgentAlreadyBuiltError,
-            MiddlewareError,
-            MiddlewareNotInitializedError,
-            MiddlewareTargetMismatchError,
-            BuilderError,
-            ToToolManagerAlreadyRegisteredError,
-            ToToolManagerNotFoundError,
+class TestHierarchy:
+    def test_all_errors_inherit_ttm_error(self):
+        errors = [
+            ConfigurationError("x"),
+            InvalidSourceError("cls"),
+            UnknownEntityMethodError("Ent", "m"),
+            ToolNameConflictError("dup"),
+            SelfDisableMiddlewareError("Mw"),
+            ServiceError("x"),
+            MiddlewareError("x"),
+            InvalidMiddlewareError("int"),
         ]
-        for exc in exceptions:
-            assert issubclass(exc, TTMError), exc.__name__
+        assert all(isinstance(err, TTMError) for err in errors)
 
-    def test_ttm_error_is_an_exception(self):
-        """TTMError itself derives from Exception."""
-        assert issubclass(TTMErrorDirect, Exception)
+    def test_configuration_errors(self):
+        assert issubclass(InvalidSourceError, ConfigurationError)
+        assert issubclass(UnknownEntityMethodError, ConfigurationError)
+        assert issubclass(ToolNameConflictError, ConfigurationError)
+        assert issubclass(SelfDisableMiddlewareError, ConfigurationError)
 
+    def test_middleware_errors(self):
+        assert issubclass(InvalidMiddlewareError, MiddlewareError)
 
-class TestConfigurationExceptions:
-    """Tests for configuration errors."""
-
-    def test_invalid_resource_type_error(self):
-        """Message and attribute follow the resource type."""
-        err = InvalidResourceTypeError("dict")
-
-        assert isinstance(err, ConfigurationError)
-        assert err.got_type == "dict"
-        assert str(err) == "Expected Service or Module, got dict"
-
-    def test_self_disable_middleware_error(self):
-        """Message names the offending middleware."""
-        err = SelfDisableMiddlewareError("Log")
-
-        assert isinstance(err, ConfigurationError)
-        assert err.middleware_name == "Log"
-        assert "Log" in str(err)
+    def test_hitl_errors(self):
+        assert issubclass(HitlError, TTMError)
+        assert issubclass(InvalidApprovalDecisionError, HitlError)
+        assert isinstance(InvalidApprovalDecisionError("int"), TTMError)
 
 
-class TestServiceExceptions:
-    """Tests for service errors."""
+class TestMessages:
+    def test_invalid_source_without_detail(self):
+        error = InvalidSourceError("class")
+        assert error.source_type == "class"
+        assert error.detail is None
+        assert str(error) == "Unsupported entity source of type 'class'."
 
-    def test_service_not_found_error(self):
-        """Message quotes the unknown service name."""
-        err = ServiceNotFoundError("missing")
+    def test_invalid_source_with_detail(self):
+        error = InvalidSourceError("class", "Pass an instance.")
+        assert error.detail == "Pass an instance."
+        assert str(error) == (
+            "Unsupported entity source of type 'class'. Pass an instance."
+        )
 
-        assert isinstance(err, ServiceError)
-        assert err.name == "missing"
-        assert str(err) == "Unknown service 'missing'"
+    def test_unknown_entity_method_lists_available(self):
+        error = UnknownEntityMethodError("Carro", "volar", ["avanzar", "recargar"])
+        assert error.entity_name == "Carro"
+        assert error.method_name == "volar"
+        assert error.available == ("avanzar", "recargar")
+        assert str(error) == (
+            "'volar' is not a public method of Carro. "
+            "Available methods: avanzar, recargar."
+        )
 
-    def test_service_already_registered_error(self):
-        """Message quotes the duplicated service name."""
-        err = ServiceAlreadyRegisteredError("orders")
+    def test_unknown_entity_method_without_available(self):
+        error = UnknownEntityMethodError("Carro", "volar")
+        assert error.available == ()
+        assert "Available methods: <none>." in str(error)
 
-        assert isinstance(err, ServiceError)
-        assert err.name == "orders"
-        assert str(err) == "Service 'orders' already registered"
+    def test_tool_name_conflict(self):
+        error = ToolNameConflictError("pagar")
+        assert error.tool_name == "pagar"
+        assert "Duplicate tool name 'pagar'" in str(error)
+        assert "prefix=True" in str(error)
 
-    def test_dependency_not_set_error(self):
-        """Message quotes the missing attribute name."""
-        err = DependencyNotSetError("conn")
+    def test_tool_name_conflict_with_detail(self):
+        error = ToolNameConflictError("pagar", "Extra context.")
+        assert str(error).endswith("Extra context.")
 
-        assert isinstance(err, ServiceError)
-        assert err.name == "conn"
-        assert str(err) == "DinamicDepend has no attribute 'conn'"
+    def test_self_disable_middleware(self):
+        error = SelfDisableMiddlewareError("Audit")
+        assert error.middleware_name == "Audit"
+        assert "Audit" in str(error)
+        assert "outer layer" in str(error)
 
+    def test_invalid_middleware(self):
+        error = InvalidMiddlewareError("str")
+        assert error.got_type == "str"
+        assert str(error) == "Expected a Middleware instance, got 'str'."
 
-class TestModuleExceptions:
-    """Tests for module errors."""
-
-    def test_module_already_registered_error(self):
-        """Message quotes the duplicated module name."""
-        err = ModuleAlreadyRegisteredError("billing")
-
-        assert isinstance(err, ModuleError)
-        assert err.name == "billing"
-        assert str(err) == "Module 'billing' already registered"
-
-
-class TestAgentExceptions:
-    """Tests for agent errors."""
-
-    def test_agent_not_built_error(self):
-        """Message instructs to call build()."""
-        err = AgentNotBuiltError("OrderAgent")
-
-        assert isinstance(err, AgentError)
-        assert err.component == "OrderAgent"
-        assert "build()" in str(err)
-
-    def test_agent_already_built_error(self):
-        """Message instructs that rebuild is forbidden."""
-        err = AgentAlreadyBuiltError("OrderAgent")
-
-        assert isinstance(err, AgentError)
-        assert err.component == "OrderAgent"
-        assert "Cannot rebuild" in str(err)
-
-
-class TestMiddlewareExceptions:
-    """Tests for middleware errors."""
-
-    def test_middleware_not_initialized_error(self):
-        """Default message states the sequence is None."""
-        err = MiddlewareNotInitializedError()
-
-        assert isinstance(err, MiddlewareError)
-        assert str(err) == "Middleware sequence is not initialized (None)"
-
-    def test_middleware_target_mismatch_error(self):
-        """Message names the target and expected type."""
-        err = MiddlewareTargetMismatchError("module", "Service")
-
-        assert isinstance(err, MiddlewareError)
-        assert err.name == "module"
-        assert err.expected == "Service"
-        assert "not a Service" in str(err)
-
-
-class TestBuilderExceptions:
-    """Tests for builder errors."""
-
-    def test_manager_already_registered_error(self):
-        """Message quotes the duplicated ToToolManager name."""
-        err = ToToolManagerAlreadyRegisteredError("main")
-
-        assert isinstance(err, BuilderError)
-        assert err.name == "main"
-        assert str(err) == "ToToolManager 'main' already registered"
-
-    def test_manager_not_found_error(self):
-        """Message quotes the missing ToToolManager name."""
-        err = ToToolManagerNotFoundError("ghost")
-
-        assert isinstance(err, BuilderError)
-        assert err.name == "ghost"
-        assert str(err) == "ToToolManager 'ghost' not found"
-
-
-class TestIncludeExclude:
-    """Tests for the Include/Exclude wrappers."""
-
-    def test_include_is_frozen_and_iterable(self):
-        """Include is a frozen dataclass exposing include names."""
-        inc = Include(["a", "b"])
-
-        assert inc.include == ["a", "b"]
-        assert list(inc) == ["a", "b"]
-        assert len(inc) == 2
-
-        with pytest.raises(Exception):
-            inc.include = ["c"]  # frozen: assignment must fail
-
-    def test_exclude_is_frozen_and_iterable(self):
-        """Exclude is a frozen dataclass exposing exclude names."""
-        exc = Exclude(["x", "y", "z"])
-
-        assert exc.exclude == ["x", "y", "z"]
-        assert list(exc) == ["x", "y", "z"]
-        assert len(exc) == 3
-
-        with pytest.raises(Exception):
-            exc.exclude = ["w"]  # frozen: assignment must fail
-
-    def test_accepts_any_sequence(self):
-        """Sequence input (tuple) is stored as given."""
-        inc = Include(("a", "b"))
-
-        assert inc.include == ("a", "b")
-        assert len(inc) == 2
+    def test_invalid_approval_decision(self):
+        error = InvalidApprovalDecisionError("int")
+        assert error.got_type == "int"
+        assert "None" in str(error)
+        assert "ToolApproved" in str(error)
+        assert "'int'" in str(error)

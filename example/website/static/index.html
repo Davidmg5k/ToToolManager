@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ToToolManager website example</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #f4f5f7; color: #1b1d21; }
+    main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { margin: 0 0 4px; font-size: 1.5rem; }
+    h2 { font-size: 1rem; margin: 0 0 8px; }
+    p.lead { margin: 0 0 20px; color: #555; }
+    section { background: #fff; border: 1px solid #dde0e4; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    #messages { display: flex; flex-direction: column; gap: 8px; min-height: 60px; margin-bottom: 12px; }
+    .msg { padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; }
+    .msg.user { background: #e8f0fe; align-self: flex-end; }
+    .msg.assistant { background: #f0f2f5; }
+    form { display: flex; gap: 8px; }
+    input[type="text"] { flex: 1; padding: 8px 10px; border: 1px solid #c6cbd2; border-radius: 6px; font: inherit; }
+    button { padding: 8px 12px; border: 0; border-radius: 6px; background: #2f6fed; color: #fff; font: inherit; cursor: pointer; }
+    button.secondary { background: #6b7280; }
+    button:disabled { opacity: .6; cursor: default; }
+    .approval { border: 1px solid #f0c36d; background: #fff9ec; border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+    .approval code { font-size: .85rem; }
+    .approval .row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+    .approval input { flex: 1; min-width: 140px; }
+    #task-list { margin: 0; padding-left: 20px; }
+    .done { text-decoration: line-through; color: #6b7280; }
+    .empty { color: #6b7280; font-style: italic; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Task assistant</h1>
+    <p class="lead">
+      Tools come from <code>TaskService</code> via <code>to_tool_manager</code>.
+      <code>complete_task</code> and <code>delete_task</code> pause for human approval over SSE.
+    </p>
+
+    <section>
+      <h2>Chat</h2>
+      <div id="messages"></div>
+      <form id="chat-form">
+        <input id="chat-input" type="text" placeholder="Try: delete task 1" autocomplete="off" required />
+        <button type="submit" id="send-button">Send</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Pending approvals</h2>
+      <div id="approvals"><span class="empty" id="approvals-empty">None</span></div>
+    </section>
+
+    <section>
+      <h2>Tasks</h2>
+      <ul id="task-list"></ul>
+    </section>
+  </main>
+
+  <script>
+    const messages = document.getElementById("messages");
+    const form = document.getElementById("chat-form");
+    const input = document.getElementById("chat-input");
+    const sendButton = document.getElementById("send-button");
+    const approvals = document.getElementById("approvals");
+    const approvalsEmpty = document.getElementById("approvals-empty");
+    const taskList = document.getElementById("task-list");
+
+    function appendMessage(role, text) {
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      messages.appendChild(div);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    async function refreshTasks() {
+      const response = await fetch("/api/tasks");
+      const tasks = await response.json();
+      taskList.innerHTML = "";
+      if (tasks.length === 0) {
+        const li = document.createElement("li");
+        li.className = "empty";
+        li.textContent = "No tasks";
+        taskList.appendChild(li);
+        return;
+      }
+      for (const task of tasks) {
+        const li = document.createElement("li");
+        li.textContent = `#${task.id} ${task.title}`;
+        if (task.done) li.className = "done";
+        taskList.appendChild(li);
+      }
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+      input.value = "";
+      appendMessage("user", message);
+      sendButton.disabled = true;
+      try {
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message }),
+        });
+        const data = await response.json();
+        appendMessage("assistant", response.ok ? data.output : `Error: ${JSON.stringify(data)}`);
+      } catch (error) {
+        appendMessage("assistant", `Network error: ${error}`);
+      } finally {
+        sendButton.disabled = false;
+        refreshTasks();
+      }
+    });
+
+    function renderApproval(request) {
+      approvalsEmpty.style.display = "none";
+      const card = document.createElement("div");
+      card.className = "approval";
+      card.dataset.callId = request.tool_call_id;
+
+      const title = document.createElement("div");
+      title.innerHTML = `<strong>${request.tool_name}</strong> <code>${JSON.stringify(request.args)}</code>`;
+      card.appendChild(title);
+
+      const reason = document.createElement("input");
+      reason.type = "text";
+      reason.placeholder = "Optional denial message";
+
+      const row = document.createElement("div");
+      row.className = "row";
+
+      const approve = document.createElement("button");
+      approve.textContent = "Approve";
+      const deny = document.createElement("button");
+      deny.textContent = "Deny";
+
+      async function decide(approved) {
+        approve.disabled = true;
+        deny.disabled = true;
+        const response = await fetch(`/api/approvals/${encodeURIComponent(request.tool_call_id)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approved, message: approved ? null : reason.value.trim() || null }),
+        });
+        if (!response.ok) {
+          alert("The approval request is no longer pending.");
+        }
+        card.remove();
+        if (!approvals.querySelector(".approval")) {
+          approvalsEmpty.style.display = "";
+        }
+      }
+
+      approve.addEventListener("click", () => decide(true));
+      deny.addEventListener("click", () => decide(false));
+
+      row.appendChild(approve);
+      row.appendChild(deny);
+      card.appendChild(reason);
+      card.appendChild(row);
+      approvals.appendChild(card);
+    }
+
+    const source = new EventSource("/api/events");
+    source.addEventListener("approval_request", (event) => {
+      renderApproval(JSON.parse(event.data));
+    });
+
+    refreshTasks();
+  </script>
+</body>
+</html>

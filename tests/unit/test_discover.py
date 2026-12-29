@@ -1,4 +1,6 @@
-from to_tool_manager.core.main.shared.discover import discover_methods, MethodMeta
+"""Tests for service-method discovery."""
+
+from to_tool_manager.core.shared.discover import MethodMeta, discover_methods
 
 
 class SyncService:
@@ -60,78 +62,89 @@ class ChildService(BaseService):
         return "own"
 
 
+class AttributeService:
+    """Service with class attributes, properties and nested classes."""
+
+    attribute = 42
+
+    @property
+    def prop(self) -> int:
+        return 1
+
+    class Nested:
+        pass
+
+    def real_method(self) -> str:
+        return "real"
+
+
 class TestDiscoverMethods:
     """Tests for discover_methods."""
 
     def test_discovers_sync_methods(self):
-        """Discovers sync methods from a class."""
         methods = discover_methods(SyncService)
         names = [m.name for m in methods]
+        assert names == sorted(names)
         assert "create" in names
         assert "get" in names
 
     def test_excludes_inherited_methods(self):
-        """Excludes methods not defined directly in the class (discover.py:40)."""
         methods = discover_methods(ChildService)
-        names = [m.name for m in methods]
-        assert names == ["own_method"]
-        assert "inherited_method" not in names
+        assert [m.name for m in methods] == ["own_method"]
 
     def test_discovers_async_methods(self):
-        """Discovers async methods from a class."""
-        methods = discover_methods(AsyncService)
-        names = [m.name for m in methods]
-        assert "create" in names
-        assert "get" in names
-
-    def test_detects_async_methods(self):
-        """Correctly detects if a method is async."""
         methods = discover_methods(AsyncService)
         for m in methods:
             assert m.is_async is True
 
     def test_detects_sync_methods(self):
-        """Correctly detects if a method is sync."""
         methods = discover_methods(SyncService)
         for m in methods:
             assert m.is_async is False
 
     def test_mixed_service_methods(self):
-        """Discovers sync and async methods in the same class."""
         methods = discover_methods(MixedService)
         by_name = {m.name: m for m in methods}
         assert by_name["get"].is_async is False
         assert by_name["create"].is_async is True
 
-    def test_excludes_private_methods(self):
-        """Excludes private methods."""
-        methods = discover_methods(PrivateMethodService)
-        names = [m.name for m in methods]
-        assert "public_method" in names
-        assert "_private_method" not in names
+    def test_excludes_private_and_dunder_methods(self):
+        names = [m.name for m in discover_methods(PrivateMethodService)]
+        assert names == ["public_method"]
 
-    def test_excludes_dunder_methods(self):
-        """Excludes dunder methods."""
-        methods = discover_methods(PrivateMethodService)
-        names = [m.name for m in methods]
-        assert "__dunder_method" not in names
+    def test_ignores_attributes_properties_and_nested_classes(self):
+        names = [m.name for m in discover_methods(AttributeService)]
+        assert names == ["real_method"]
 
     def test_extracts_docstring(self):
-        """Extracts docstring from the method."""
-        methods = discover_methods(SyncService)
-        by_name = {m.name: m for m in methods}
+        by_name = {m.name: m for m in discover_methods(SyncService)}
         assert by_name["create"].docstring == "Creates a resource."
+        assert by_name["get"].docstring is None
 
     def test_excludes_self_from_parameters(self):
-        """Excludes 'self' from parameters."""
-        methods = discover_methods(SyncService)
-        by_name = {m.name: m for m in methods}
+        by_name = {m.name: m for m in discover_methods(SyncService)}
         assert "self" not in by_name["create"].parameters
         assert "name" in by_name["create"].parameters
 
     def test_returns_list_of_method_meta(self):
-        """Returns list of MethodMeta."""
         methods = discover_methods(SyncService)
         assert isinstance(methods, list)
         for m in methods:
             assert isinstance(m, MethodMeta)
+
+    def test_unresolvable_annotation_falls_back_to_raw_signature(self):
+        class UnresolvableAnnotations:
+            def run(self, item: "NotDefinedAnywhere") -> None:  # noqa: F821
+                return None
+
+        methods = discover_methods(UnresolvableAnnotations)
+        assert [m.name for m in methods] == ["run"]
+        assert methods[0].parameters["item"].annotation == "NotDefinedAnywhere"
+
+    def test_string_annotations_are_resolved_in_user_module(self):
+        from tests.unit.test_tool_factory import FutureService
+
+        methods = discover_methods(FutureService)
+        annotation = methods[0].parameters["payload"].annotation
+        assert annotation.__name__ == "Payload"
+        assert methods[0].return_annotation is str

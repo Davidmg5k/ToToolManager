@@ -1,243 +1,269 @@
-﻿"""Unit tests for HITL middlewares and shared dispatch.
-
-Requirement: R-HITL-MW-001 (HITL middleware dispatch with retries)
-Target: src/to_tool_manager/middleware/hitl.py
-"""
+"""Tests for the human-in-the-loop middlewares."""
 
 from __future__ import annotations
 
-import inspect
-from typing import Any
+import asyncio
 
-from to_tool_manager.core.middleware.middleware import Middleware, ToolMiddleware
-from to_tool_manager.middleware.hitl import (
+import pytest
+
+from pydantic_ai import ToolApproved, ToolDenied
+
+from to_tool_manager import (
+    EventEmitter,
+    HumanInputRetry,
+    HumanInTheLoop,
     HumanInTheLoopMiddleware,
     HumanInTheLoopToolMiddleware,
-    _build_event_func,
-    run_hitl_dispatch,
+    InvalidApprovalDecisionError,
 )
-from to_tool_manager.provider.human_in_the_loop import (
-    EventEmitter,
-    HumanInTheLoop,
-    HumanInputRetry,
-)
+from to_tool_manager.middleware.hitl import _build_event_func, run_hitl_dispatch
 
 
 class RecordingEmitter(EventEmitter):
-    """Stub emitter for tests."""
-
     def __init__(self) -> None:
-        self.events: list[tuple[str, dict[str, Any]]] = []
+        self.events: list[tuple[str, dict]] = []
 
-    async def emit(self, event_id: str, payload: dict[str, Any]) -> None:
+    async def emit(self, event_id: str, payload: dict) -> None:
         self.events.append((event_id, payload))
 
 
-def _make_failing_logic(fail_count: int):
-    """Builds an async-def logic that fails N times, then passes.
-
-    The contract requires an ``async def`` callable (a class with an
-    async ``__call__`` is not detected by ``inspect.iscoroutinefunction``),
-    so tests must supply a real coroutine function.
-    """
-
-    remaining = [fail_count]
-    executed = []
+def _failing_logic(times: int, counter: dict | None = None):
+    """Logic that raises HumanInputRetry on the first ``times`` attempts."""
+    counts = counter if counter is not None else {"n": 0}
 
     async def logic(emit, event_fn, *args, **kwargs):
-        if remaining[0] > 0:
-            remaining[0] -= 1
-            raise HumanInputRetry()
-        result = event_fn()
-        if inspect.isawaitable(result):
-            result = await result
-        executed.append(result)
+        counts["n"] += 1
+        if counts["n"] <= times:
+            raise HumanInputRetry("not approved")
 
-    logic.executed = executed  # type: ignore[attr-defined]
-    return logic
+    return logic, counts
 
 
-def _make_hitl(logic, **kwargs) -> HumanInTheLoop:
-    return HumanInTheLoop(RecordingEmitter(), logic, **kwargs)
+def _hitl(times: int, counter: dict | None = None) -> tuple[HumanInTheLoop, RecordingEmitter, dict]:
+    emitter = RecordingEmitter()
+    logic, counts = _failing_logic(times, counter)
+    return HumanInTheLoop(emitter, logic), emitter, counts
 
 
 class TestBuildEventFunc:
-    """Tests for _build_event_func."""
-
-    def test_wraps_func_with_kwargs(self):
-        """event_fn calls func(**kwargs) and returns its result."""
-
+    def test_calls_func_with_bound_kwargs(self):
         def tool(a, b):
             return a + b
 
         event_fn = _build_event_func(tool, {"a": 2, "b": 3})
-
         assert event_fn() == 5
 
-    def test_wraps_different_kwargs(self):
-        """event_fn binds its own kwargs, not the caller's."""
-
+    def test_kwargs_are_bound_at_creation(self):
         def tool(name):
             return f"hi {name}"
 
         event_fn = _build_event_func(tool, {"name": "ana"})
-
         assert event_fn() == "hi ana"
 
 
 class TestRunHitlDispatch:
-    """Tests for the shared dispatch logic."""
-
-    async def test_executes_tool_when_hitl_passes_first_attempt(self):
-        """HITL passes immediately -> tool executes and returns result."""
-        hitl = _make_hitl(_make_failing_logic(0))
+    def test_passes_on_first_attempt(self):
+        hitl, emitter, counts = _hitl(0)
+        calls: list = []
 
         def tool(x):
+            calls.append(x)
             return f"value={x}"
 
-        result = await run_hitl_dispatch(hitl, tool, 3, x=10)
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 3, x=10))
 
         assert result == "value=10"
+        assert counts["n"] == 1
+        assert calls == [10]
 
-    async def test_retries_until_logic_passes(self):
-        """Logic fails once, then succeeds -> tool still runs."""
-        hitl = _make_hitl(_make_failing_logic(1))
+    def test_retries_then_succeeds(self):
+        hitl, _emitter, counts = _hitl(2)
+        calls: list = []
 
-        async def tool(x):
+        def tool(x):
+            calls.append(x)
             return x * 2
 
-        result = await run_hitl_dispatch(hitl, tool, 3, x=21)
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 3, x=4))
 
-        assert result == 42
+        assert result == 8
+        assert counts["n"] == 3
+        assert calls == [4]
 
-    async def test_returns_error_message_when_retries_exhausted(self):
-        """Logic keeps failing -> 'Maximum retries reached.' is returned."""
-        hitl = _make_hitl(_make_failing_logic(99))
-
-        result = await run_hitl_dispatch(hitl, lambda: "never", 3)
-
-        assert result == "Maximum retries reached."
-
-    async def test_forwards_args_to_final_call(self):
-        """Positional args reach the final tool call, kwargs reach event_fn.
-
-        Contract note: during HITL validation, ``event_fn`` receives only the
-        keyword arguments (``func(**kw)``); positional ``*args`` are applied
-        only on the final ``Middleware.call_func(func, *args, **kw)`` call.
-        """
-        hitl = _make_hitl(_make_failing_logic(0))
-
-        def tool(*args, **kwargs):
-            return args, kwargs
-
-        result = await run_hitl_dispatch(hitl, tool, 2, 3, b=1)
-
-        assert result == ((3,), {"b": 1})
-
-    async def test_does_not_call_tool_when_retries_exhausted(self):
-        """The tool must not execute once retries are exhausted."""
-        logic = _make_failing_logic(99)
-        hitl = _make_hitl(logic)
+    def test_exhausted_retries_return_error_string(self):
+        hitl, _emitter, counts = _hitl(10)
+        calls: list = []
 
         def tool():
-            raise AssertionError("tool must not run")
+            calls.append(True)
+            return "never"
 
-        result = await run_hitl_dispatch(hitl, tool, 2)
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 3))
 
         assert result == "Maximum retries reached."
-        assert logic.executed == []
+        assert counts["n"] == 3
+        assert calls == []
+
+    def test_max_retries_below_one_raises(self):
+        hitl, _emitter, _counts = _hitl(0)
+        with pytest.raises(ValueError):
+            asyncio.run(run_hitl_dispatch(hitl, lambda: None, 0))
+
+    def test_logic_can_preview_tool_through_event_fn(self):
+        emitter = RecordingEmitter()
+        seen: list = []
+
+        async def logic(emit, event_fn):
+            seen.append(event_fn())
+            await emit("evt", {"preview": seen[-1]})
+
+        hitl = HumanInTheLoop(emitter, logic)
+
+        def tool(x):
+            return f"preview-{x}"
+
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 2, x=1))
+
+        assert result == "preview-1"
+        assert seen == ["preview-1"]
+        assert emitter.events == [("evt", {"preview": "preview-1"})]
+
+    def test_async_tool_is_awaited(self):
+        hitl, _emitter, _counts = _hitl(0)
+
+        async def tool(x):
+            return x + 1
+
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 2, x=1))
+        assert result == 2
+
+
+class TestDecisionHandling:
+    def _hitl(self, decision, emitter=None) -> tuple[HumanInTheLoop, RecordingEmitter]:
+        recorder = emitter or RecordingEmitter()
+
+        async def logic(emit, event_fn, *args, **kwargs):
+            return decision
+
+        return HumanInTheLoop(recorder, logic), recorder
+
+    def test_false_denies_and_skips_tool(self):
+        hitl, _emitter = self._hitl(False)
+        calls: list = []
+
+        def tool(**kwargs):
+            calls.append(kwargs)
+            return "ran"
+
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 2, x=1))
+        assert result == "The tool call was denied."
+        assert calls == []
+
+    def test_tool_denied_uses_its_message(self):
+        hitl, _emitter = self._hitl(ToolDenied("Not allowed here."))
+        calls: list = []
+
+        def tool(**kwargs):
+            calls.append(kwargs)
+            return "ran"
+
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 2, x=1))
+        assert result == "Not allowed here."
+        assert calls == []
+
+    def test_tool_approved_overrides_kwargs(self):
+        hitl, _emitter = self._hitl(ToolApproved(override_args={"x": 99}))
+        calls: list = []
+
+        def tool(x, y=0):
+            calls.append((x, y))
+            return x + y
+
+        result = asyncio.run(run_hitl_dispatch(hitl, tool, 2, x=1, y=2))
+        assert result == 101
+        assert calls == [(99, 2)]
+
+    def test_invalid_decision_raises(self):
+        hitl, _emitter = self._hitl("maybe")
+        with pytest.raises(InvalidApprovalDecisionError):
+            asyncio.run(run_hitl_dispatch(hitl, lambda x: x, 2, x=1))
+
+    def test_middleware_returns_denial_message(self):
+        hitl, _emitter = self._hitl(False)
+        middleware = HumanInTheLoopMiddleware(hitl)
+        wrapped = middleware(lambda x: x)
+        assert asyncio.run(wrapped(x=1)) == "The tool call was denied."
+
+    def test_tool_middleware_returns_denial_message(self):
+        hitl, _emitter = self._hitl(ToolDenied("Nope."))
+        middleware = HumanInTheLoopToolMiddleware(hitl=hitl)
+        wrapped = middleware(lambda x: x)
+        assert asyncio.run(wrapped(x=1)) == "Nope."
 
 
 class TestHumanInTheLoopMiddleware:
-    """Tests for the global HITL middleware."""
+    def test_rejects_invalid_max_retries(self):
+        hitl, _emitter, _counts = _hitl(0)
+        with pytest.raises(ValueError):
+            HumanInTheLoopMiddleware(hitl, max_retries=0)
 
-    def test_is_a_middleware(self):
-        """HumanInTheLoopMiddleware extends Middleware."""
-        assert issubclass(HumanInTheLoopMiddleware, Middleware)
+    def test_name_is_class_name(self):
+        hitl, _emitter, _counts = _hitl(0)
+        middleware = HumanInTheLoopMiddleware(hitl)
+        assert middleware.name == "HumanInTheLoopMiddleware"
 
-    async def test_dispatch_uses_configured_max_retries(self):
-        """Defaults to 3 retries and executes the tool when valid."""
-        hitl = _make_hitl(_make_failing_logic(2))
-        mw = HumanInTheLoopMiddleware(hitl)
+    def test_dispatch_executes_tool_after_approval(self):
+        hitl, emitter, _counts = _hitl(0)
+        middleware = HumanInTheLoopMiddleware(hitl)
 
-        def tool(name):
-            return f"ok:{name}"
+        wrapped = middleware(lambda x: x + 1)
+        result = asyncio.run(wrapped(x=1))
 
-        result = await mw.dispatch(tool, name="chip")
+        assert result == 2
+        assert emitter.events == []
 
-        assert result == "ok:chip"
+    def test_dispatch_returns_error_when_retries_exhausted(self):
+        hitl, _emitter, _counts = _hitl(5)
+        middleware = HumanInTheLoopMiddleware(hitl, max_retries=2)
 
-    async def test_dispatch_returns_error_when_retries_exhausted(self):
-        """Exhausted retries yield the error message, no tool call."""
-        hitl = _make_hitl(_make_failing_logic(99))
-        mw = HumanInTheLoopMiddleware(hitl, max_retries=1)
-
-        result = await mw.dispatch(lambda: "no")
-
-        assert result == "Maximum retries reached."
-
-    async def test_dispatch_custom_max_retries(self):
-        """Custom max_retries is honored in the retry loop."""
-        hitl = _make_hitl(_make_failing_logic(2))
-        mw = HumanInTheLoopMiddleware(hitl, max_retries=2)
-
-        result = await mw.dispatch(lambda: "no")
+        wrapped = middleware(lambda: "never-run")
+        result = asyncio.run(wrapped())
 
         assert result == "Maximum retries reached."
 
 
 class TestHumanInTheLoopToolMiddleware:
-    """Tests for the per-method HITL middleware."""
+    def test_include_accepts_positional_argument(self):
+        hitl, _emitter, _counts = _hitl(0)
+        middleware = HumanInTheLoopToolMiddleware(["create"], hitl=hitl)
+        assert middleware.include == frozenset({"create"})
+        assert middleware.is_allowed("create") is True
+        assert middleware.is_allowed("delete") is False
 
-    def test_is_a_tool_middleware(self):
-        """HumanInTheLoopToolMiddleware extends ToolMiddleware."""
-        assert issubclass(HumanInTheLoopToolMiddleware, ToolMiddleware)
+    def test_exclude_filter(self):
+        hitl, _emitter, _counts = _hitl(0)
+        middleware = HumanInTheLoopToolMiddleware(exclude=["delete"], hitl=hitl)
+        assert middleware.is_allowed("delete") is False
+        assert middleware.is_allowed("create") is True
 
-    def test_include_filters_methods(self):
-        """ToolMiddleware filtering is preserved."""
-        hitl = _make_hitl(_make_failing_logic(0))
-        mw = HumanInTheLoopToolMiddleware(include=["create"], hitl=hitl)
+    def test_rejects_invalid_max_retries(self):
+        hitl, _emitter, _counts = _hitl(0)
+        with pytest.raises(ValueError):
+            HumanInTheLoopToolMiddleware(hitl=hitl, max_retries=0)
 
-        assert mw.is_allowed("create") is True
-        assert mw.is_allowed("get") is False
+    def test_dispatch_executes_tool_after_approval(self):
+        hitl, emitter, _counts = _hitl(0)
+        middleware = HumanInTheLoopToolMiddleware(hitl=hitl)
 
-    def test_exclude_filters_methods(self):
-        """Exclude rules keep other methods allowed."""
-        hitl = _make_hitl(_make_failing_logic(0))
-        mw = HumanInTheLoopToolMiddleware(exclude=["delete"], hitl=hitl)
+        wrapped = middleware(lambda x: x * 3)
+        result = asyncio.run(wrapped(x=3))
 
-        assert mw.is_allowed("delete") is False
-        assert mw.is_allowed("create") is True
+        assert result == 9
+        assert emitter.events == []
 
-    def test_signature_preserves_tool_middleware_positional_contract(self):
-        """LSP: positional call valid for ToolMiddleware stays valid.
+    def test_dispatch_exhausted_returns_error_string(self):
+        hitl, _emitter, _counts = _hitl(5)
+        middleware = HumanInTheLoopToolMiddleware(hitl=hitl, max_retries=2)
 
-        ToolMiddleware.__init__(include, exclude) -> the override keeps
-        include/exclude as the first positional parameters.
-        """
-        hitl = _make_hitl(_make_failing_logic(0))
-        mw = HumanInTheLoopToolMiddleware(["create"], hitl=hitl)
-
-        assert mw.is_allowed("create") is True
-        assert mw.is_allowed("get") is False
-
-    async def test_dispatch_executes_tool_when_valid(self):
-        """With include filters, allowed tools run through HITL."""
-        hitl = _make_hitl(_make_failing_logic(0))
-        mw = HumanInTheLoopToolMiddleware(include=["run"], hitl=hitl)
-
-        async def tool(*, a):
-            return a + 1
-
-        result = await mw.dispatch(tool, a=1)
-
-        assert result == 2
-
-    async def test_dispatch_returns_error_when_retries_exhausted(self):
-        """Per-method middleware still returns the exhausted message."""
-        hitl = _make_hitl(_make_failing_logic(99))
-        mw = HumanInTheLoopToolMiddleware(hitl=hitl, max_retries=1)
-
-        result = await mw.dispatch(lambda: "no")
-
-        assert result == "Maximum retries reached."
+        wrapped = middleware(lambda: "never-run")
+        assert asyncio.run(wrapped()) == "Maximum retries reached."

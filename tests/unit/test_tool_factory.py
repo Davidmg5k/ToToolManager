@@ -1,203 +1,162 @@
+"""Tests for make_tool and signature/schema preservation."""
+
+from __future__ import annotations
+
 import asyncio
 import inspect
-from types import SimpleNamespace
 
-from to_tool_manager.core.main.shared.discover import discover_methods
-from to_tool_manager.core.main.shared.tool_factory import make_tool
+import pytest
+from pydantic import BaseModel
+from pydantic_ai.tools import Tool
 
-
-class UserService:
-    """Example service for testing."""
-
-    def get(self, id: int) -> dict:
-        return {"id": id, "name": "Test"}
-
-    async def create(self, name: str) -> str:
-        """Creates a user."""
-        return f"Created {name}"
+from to_tool_manager.core.shared.discover import discover_methods
+from to_tool_manager.core.shared.tool_factory import make_tool
 
 
-class TestMakeTool:
-    """Tests for make_tool."""
+class Payload(BaseModel):
+    name: str
+    count: int = 1
 
-    def test_creates_sync_wrapper(self):
-        """Creates sync wrapper for sync method."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
 
-        # Should not be async
-        assert not inspect.iscoroutinefunction(tool_func)
+class MathService:
+    """Service used to exercise make_tool."""
 
-    def test_creates_async_wrapper(self):
-        """Creates async wrapper for async method."""
-        methods = discover_methods(UserService)
-        create_meta = next(m for m in methods if m.name == "create")
-        tool_func = make_tool("UserService", create_meta)
+    def add(self, a: int, b: int = 2) -> int:
+        """Add two numbers."""
+        return a + b
 
-        # Should be async
-        assert inspect.iscoroutinefunction(tool_func)
+    async def echo(self, value: str) -> str:
+        """Echo a value."""
+        return value
 
-    def test_preserves_method_name(self):
-        """Preserves the original method name."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
+    def fail(self, reason: str) -> str:
+        """Always fails."""
+        raise ValueError(reason)
 
-        assert tool_func.__name__ == "get"
+    async def fail_async(self) -> str:
+        """Always fails asynchronously."""
+        raise RuntimeError("async boom")
 
-    def test_preserves_qualname(self):
-        """Preserves qualname with ServiceName.method format."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
 
-        assert tool_func.__qualname__ == "UserService.get"
+class FutureService:
+    """With future annotations, hints are strings until resolved."""
 
-    def test_preserves_docstring(self):
-        """Preserves the original method docstring."""
-        methods = discover_methods(UserService)
-        create_meta = next(m for m in methods if m.name == "create")
-        tool_func = make_tool("UserService", create_meta)
+    def handle(self, payload: Payload) -> str:
+        """Handle a payload."""
+        return payload.name
 
-        assert tool_func.__doc__ is not None
 
-    def test_preserves_annotations(self):
-        """Preserves type annotations (excluding self)."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
+class CtxCollisionService:
+    """Service with a parameter named 'ctx'."""
 
-        # Should have 'ctx' and 'id' in annotations
-        assert 'ctx' in tool_func.__annotations__ or True  # RunContext may not be in annotations
-        # 'self' should not be there
-        assert 'self' not in tool_func.__annotations__
+    def go(self, ctx: int) -> int:
+        """Return the received value."""
+        return ctx
 
-    def test_wrapper_has_run_context_param(self):
-        """The wrapper has RunContext as the first parameter."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
 
-        sig = inspect.signature(tool_func)
-        params = list(sig.parameters.keys())
-        assert params[0] == "ctx"
+def _build(service_class: type):
+    instance = service_class()
+    metas = {m.name: m for m in discover_methods(service_class)}
+    return instance, metas
 
-    def test_wrapper_uses_kwargs_internally(self):
-        """The wrapper uses **kwargs internally (body) but exposes explicit parameters."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
 
-        # Signature should have explicit parameters, not **kwargs
-        sig = inspect.signature(tool_func)
-        has_var_keyword = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD
-            for p in sig.parameters.values()
-        )
-        assert not has_var_keyword, "Signature should not have **kwargs (use explicit params)"
+class TestMakeToolExecution:
+    def test_sync_method(self):
+        instance, metas = _build(MathService)
+        wrapper = make_tool("math", metas["add"], instance)
+        assert wrapper(a=1, b=3) == 4
 
-        # But the body internally uses **kwargs (this is Python, cannot be seen from signature)
-        # We verify that the wrapper is callable and accepts the correct args
-        assert callable(tool_func)
+    def test_sync_method_defaults(self):
+        instance, metas = _build(MathService)
+        wrapper = make_tool("math", metas["add"], instance)
+        assert wrapper(a=5) == 7
 
-    def test_wrapper_has_explicit_parameters_in_signature(self):
-        """The wrapper signature exposes explicit parameters for pydantic_ai."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
+    def test_async_method(self):
+        instance, metas = _build(MathService)
+        wrapper = make_tool("math", metas["echo"], instance)
+        assert asyncio.run(wrapper(value="hi")) == "hi"
 
-        sig = inspect.signature(tool_func)
-        param_names = list(sig.parameters.keys())
+    def test_sync_error_becomes_error_string(self):
+        instance, metas = _build(MathService)
+        wrapper = make_tool("math", metas["fail"], instance)
+        result = wrapper(reason="boom")
+        assert result == "Error in math.fail: ValueError: boom"
 
-        # Should have ctx and the original 'id' parameter
-        assert "ctx" in param_names
-        assert "id" in param_names
+    def test_async_error_becomes_error_string(self):
+        instance, metas = _build(MathService)
+        wrapper = make_tool("math", metas["fail_async"], instance)
+        result = asyncio.run(wrapper())
+        assert result == "Error in math.fail_async: RuntimeError: async boom"
 
-        # 'id' should be KEYWORD_ONLY (not VAR_KEYWORD)
-        id_param = sig.parameters["id"]
-        assert id_param.kind == inspect.Parameter.KEYWORD_ONLY
-        assert id_param.annotation is int
+    def test_ctx_named_parameter_does_not_collide(self):
+        instance, metas = _build(CtxCollisionService)
+        wrapper = make_tool("ctxsvc", metas["go"], instance)
+        assert wrapper(ctx=9) == 9
 
-    def test_wrapper_has_explicit_parameters_for_async_method(self):
-        """Async method also exposes explicit parameters."""
-        methods = discover_methods(UserService)
-        create_meta = next(m for m in methods if m.name == "create")
-        tool_func = make_tool("UserService", create_meta)
 
-        sig = inspect.signature(tool_func)
-        param_names = list(sig.parameters.keys())
+class TestMakeToolMetadata:
+    def test_name_qualname_module_and_doc(self):
+        instance, metas = _build(MathService)
+        wrapper = make_tool("math", metas["add"], instance)
+        assert wrapper.__name__ == "add"
+        assert wrapper.__qualname__ == "math.add"
+        assert wrapper.__module__ == __name__
+        assert wrapper.__doc__ == "Add two numbers."
 
-        assert "ctx" in param_names
-        assert "name" in param_names
-        assert sig.parameters["name"].annotation is str
+    def test_signature_exposes_real_parameters(self):
+        instance, metas = _build(MathService)
+        wrapper = make_tool("math", metas["add"], instance)
+        sig = inspect.signature(wrapper)
+        assert list(sig.parameters) == ["a", "b"]
+        assert sig.parameters["a"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert sig.parameters["b"].default == 2
+        assert sig.return_annotation is int
 
-    def test_wrapper_signature_excludes_self(self):
-        """The wrapper signature does not include 'self'."""
-        methods = discover_methods(UserService)
-        get_meta = next(m for m in methods if m.name == "get")
-        tool_func = make_tool("UserService", get_meta)
+    def test_tool_schema_generated_from_method_signature(self):
+        instance, metas = _build(MathService)
+        tool = Tool(make_tool("math", metas["add"], instance))
+        assert tool.name == "add"
+        assert tool.description == "Add two numbers."
+        schema = tool.function_schema.json_schema
+        assert set(schema["properties"]) == {"a", "b"}
+        assert schema["required"] == ["a"]
+        assert schema["properties"]["a"]["type"] == "integer"
+        assert schema["properties"]["b"]["default"] == 2
 
-        sig = inspect.signature(tool_func)
-        assert "self" not in sig.parameters
+    def test_string_annotations_from_future_import_are_resolved(self):
+        instance, metas = _build(FutureService)
+        tool = Tool(make_tool("future", metas["handle"], instance))
+        schema = tool.function_schema.json_schema
+        # pydantic-ai inlines a single BaseModel parameter; the schema must be
+        # derived from Payload, which only happens if the string annotation
+        # 'Payload' was resolved in the user's module globals.
+        assert schema["title"] == "Payload"
+        assert schema["properties"]["name"]["type"] == "string"
+        assert schema["required"] == ["name"]
 
-    def test_error_handling_includes_exception_type(self):
-        """Error handling includes the exception type."""
-        class FailingService:
-            def failing_method(self) -> None:
-                raise ValueError("Test error message")
+    def test_async_tool_schema_marks_tool_as_async(self):
+        instance, metas = _build(MathService)
+        tool = Tool(make_tool("math", metas["echo"], instance))
+        assert tool.function_schema.is_async is True
 
-        methods = discover_methods(FailingService)
-        failing_meta = next(m for m in methods if m.name == "failing_method")
-        tool_func = make_tool("FailingService", failing_meta)
+    def test_sync_tool_schema_marks_tool_as_sync(self):
+        instance, metas = _build(MathService)
+        tool = Tool(make_tool("math", metas["add"], instance))
+        assert tool.function_schema.is_async is False
 
-        # Verify that the function is configured correctly
-        assert callable(tool_func)
-        assert tool_func.__name__ == "failing_method"
+    def test_method_modifying_instance_state(self):
+        class Counter:
+            def __init__(self) -> None:
+                self.value = 0
 
-    def test_sync_wrapper_returns_error_message_on_exception(self):
-        """Sync wrapper returns an error string when the method raises (tool_factory.py:42-43)."""
-        class FailingService:
-            def failing_method(self) -> None:
-                raise ValueError("boom")
+            def inc(self, by: int = 1) -> int:
+                """Increment."""
+                self.value += by
+                return self.value
 
-        methods = discover_methods(FailingService)
-        failing_meta = next(m for m in methods if m.name == "failing_method")
-        tool_func = make_tool("FailingService", failing_meta)
-
-        dep = SimpleNamespace()
-        dep.FailingService = FailingService()
-        ctx = SimpleNamespace(deps=dep)
-        result = tool_func(ctx)
-        assert result == "Error in FailingService.failing_method: ValueError: boom"
-
-    def test_async_wrapper_returns_error_message_on_exception(self):
-        """Async wrapper returns an error string when the async method raises (tool_factory.py:33-34)."""
-        class FailingAsyncService:
-            async def failing_method(self) -> None:
-                raise RuntimeError("kaboom")
-
-        methods = discover_methods(FailingAsyncService)
-        failing_meta = next(m for m in methods if m.name == "failing_method")
-        tool_func = make_tool("FailingAsyncService", failing_meta)
-
-        dep = SimpleNamespace()
-        dep.FailingAsyncService = FailingAsyncService()
-        ctx = SimpleNamespace(deps=dep)
-        result = asyncio.run(tool_func(ctx))
-        assert result == "Error in FailingAsyncService.failing_method: RuntimeError: kaboom"
-
-    def test_error_handling_includes_service_and_method_name(self):
-        """Error handling includes service and method name."""
-        class AnotherFailingService:
-            def another_failing(self) -> None:
-                raise RuntimeError("Another error")
-
-        methods = discover_methods(AnotherFailingService)
-        failing_meta = next(m for m in methods if m.name == "another_failing")
-        tool_func = make_tool("AnotherFailingService", failing_meta)
-
-        # Verify that the function is configured correctly
-        assert callable(tool_func)
-        assert tool_func.__name__ == "another_failing"
-        assert tool_func.__qualname__ == "AnotherFailingService.another_failing"
+        instance = Counter()
+        meta = discover_methods(Counter)[0]
+        wrapper = make_tool("counter", meta, instance)
+        assert wrapper(by=2) == 2
+        assert wrapper(by=3) == 5
+        assert instance.value == 5

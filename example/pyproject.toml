@@ -1,0 +1,33 @@
+[project]
+name = "ttm-examples"
+version = "0.0.0"
+description = "Runnable examples for to-tool-manager (scripts, CLI, FastAPI website and pydantic-ai web UI)"
+requires-python = ">=3.12"
+dependencies = [
+    "to-tool-manager",
+    "pydantic-ai-slim[cli,web,groq]>=2.62.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "sse-starlette>=2.1",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.0.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+to-tool-manager = { workspace = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = [
+    "website/tests",
+    "website-pydantic-ai/tests",
+    "cli/tests",
+]

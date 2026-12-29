@@ -1,32 +1,25 @@
 """Middleware exceptions.
 
-Hierarchy:
+Hierarchy::
+
     MiddlewareError
-    ├── MiddlewareNotInitializedError
-    └── MiddlewareTargetMismatchError
+    `- InvalidMiddlewareError
 """
 
 from to_tool_manager.exception._ttm_error import TTMError
 
 
 class MiddlewareError(TTMError):
-    """Error related to middlewares."""
+    """Error related to middleware configuration or execution."""
 
 
-class MiddlewareNotInitializedError(MiddlewareError):
-    """Middleware sequence is not initialized (None)."""
+class InvalidMiddlewareError(MiddlewareError):
+    """A middleware list contains an object that is not a Middleware.
 
-    def __init__(self) -> None:
-        super().__init__("Middleware sequence is not initialized (None)")
+    Attributes:
+        got_type: Name of the offending object's type.
+    """
 
-
-class MiddlewareTargetMismatchError(MiddlewareError):
-    """Attempted add/remove of middleware on an incorrect target type."""
-
-    def __init__(self, name: str, expected: str) -> None:
-        self.name = name
-        self.expected = expected
-        super().__init__(
-            f"'{name}' is not a {expected}. "
-            f"Use the correct method for the target type."
-        )
+    def __init__(self, got_type: str) -> None:
+        self.got_type = got_type
+        super().__init__(f"Expected a Middleware instance, got '{got_type}'.")

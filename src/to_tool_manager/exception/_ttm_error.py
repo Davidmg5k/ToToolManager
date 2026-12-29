@@ -1,9 +1,9 @@
-"""Base for all to_tool_manager exceptions.
-
-All package exceptions inherit from TTMError to allow
-generic catching and subtype discrimination.
-"""
+"""Base class for every exception raised by to_tool_manager."""
 
 
 class TTMError(Exception):
-    """Base for all to_tool_manager exceptions."""
+    """Base class for all to_tool_manager exceptions.
+
+    Catch ``TTMError`` to handle any library-specific failure, or catch a
+    concrete subclass for finer discrimination.
+    """

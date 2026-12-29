@@ -1,99 +1,118 @@
-"""to_tool_manager — Main package.
+"""to_tool_manager -- expose Python objects and classes as pydantic-ai tools.
 
-Public API:
-- Service: Exposes methods as tools for LLMs
-- Module: Groups services as a sub-agent
-- ToToolManager: Orchestrator of services and modules
-- TTMBuilder: Builder for creating agents declaratively
-- Middleware: Abstract base middleware
-- ToolMiddleware: Middleware with method filtering
-- NodeMiddleware: Base middleware for graph nodes
-- GraphMiddlewareRunner: Graph executor with middleware
-- EventEmitter: Protocol for HITL event emission
-- HumanInTheLoop: Core class for the human-in-the-loop flow
-- HumanInTheLoopMiddleware: Global HITL (applies to all tools)
-- HumanInTheLoopToolMiddleware: Per-method HITL (with include/exclude)
-- HumanInputRetry: Exception for HITL validation retries
-- Exceptions: TTMError and subtypes for error handling
+The library has two complementary entry points, both built on pydantic-ai
+capabilities:
+
+- Entity based: :class:`ToToolManager` (a ``CombinedCapability``) wraps
+  :class:`ToToolManagerCapability` and exposes the public methods of live
+  objects as tools. It composes with any pydantic-ai capability - pass
+  ``Hooks`` in ``extras`` for ``before_tool_execute`` /
+  ``after_tool_execute`` / ``wrap_tool_execute`` / ``on_tool_execute_error``
+  hooks - and accepts decorator-style :class:`Middleware` /
+  :class:`ToolMiddleware` instances.
+- Class based: :class:`Service` wraps a class (or a ready instance) and
+  builds a pydantic-ai ``Capability`` with one tool per public method; the
+  capability owns the live instance, so tools need no dependency container.
+
+Human-in-the-loop approval is integrated with pydantic-ai's native deferred
+approval flow:
+
+- mark tools with ``requires_approval=True`` or an ``approval_required_func``
+  predicate (on :class:`Entity`, :class:`ToToolManager`,
+  :class:`ToToolManagerCapability` or :class:`Service`);
+- resolve the pending approvals inline with :class:`HumanInTheLoopCapability`
+  (driven by :class:`HumanInTheLoop` + :class:`EventEmitter`), or let the run
+  pause with a ``DeferredToolRequests`` output and resume later with
+  ``DeferredToolResults``;
+- the legacy :class:`HumanInTheLoopMiddleware` /
+  :class:`HumanInTheLoopToolMiddleware` remain available for
+  decorator-style, per-call interception.
 """
 
-from to_tool_manager.core.main.service import Service
-from to_tool_manager.core.main.module import Module
-from to_tool_manager.core.main.to_tool_manager import ToToolManager
-from to_tool_manager.core.builder.ttm_builder import TTMBuilder
-from to_tool_manager.core.middleware.middleware import (
-    Middleware,
-    NodeMiddleware,
-    ToolMiddleware,
+from to_tool_manager.core.hitl import (
+    HumanInTheLoopCapability,
+    ToolApprovalRequest,
 )
-from to_tool_manager.middleware.graph_runner import GraphMiddlewareRunner
-from to_tool_manager.provider import (
-    EventEmitter,
-    HumanInTheLoop,
-    HumanInputRetry,
+from to_tool_manager.core.middleware import Middleware, ToolMiddleware
+from to_tool_manager.core.service import Service
+from to_tool_manager.core.ttm import (
+    Entity,
+    EntitySource,
+    ToToolManager,
+    ToToolManagerCapability,
 )
-from to_tool_manager.middleware import (
+from to_tool_manager.exception import (
+    ConfigurationError,
+    HitlError,
+    InvalidApprovalDecisionError,
+    InvalidMiddlewareError,
+    InvalidSourceError,
+    MiddlewareError,
+    SelfDisableMiddlewareError,
+    ServiceError,
+    ToolNameConflictError,
+    TTMError,
+    UnknownEntityMethodError,
+)
+from to_tool_manager.infra.types.main.service import Exclude, Include
+from to_tool_manager.infra.types.main.signature import (
+    ApprovalRequiredFunc,
+    MethodsType,
+)
+from to_tool_manager.middleware.hitl import (
     HumanInTheLoopMiddleware,
     HumanInTheLoopToolMiddleware,
 )
-from to_tool_manager.exception import (
-    TTMError,
-    ConfigurationError,
-    InvalidResourceTypeError,
-    SelfDisableMiddlewareError,
-    ServiceError,
-    ServiceNotFoundError,
-    ServiceAlreadyRegisteredError,
-    DependencyNotSetError,
-    ModuleError,
-    ModuleAlreadyRegisteredError,
-    AgentError,
-    AgentNotBuiltError,
-    AgentAlreadyBuiltError,
-    MiddlewareError,
-    MiddlewareNotInitializedError,
-    MiddlewareTargetMismatchError,
-    BuilderError,
-    ToToolManagerAlreadyRegisteredError,
-    ToToolManagerNotFoundError,
-    FastMCPNotInstalledError,
+from to_tool_manager.provider.human_in_the_loop import (
+    DENIED_MESSAGE,
+    MAX_RETRIES_MESSAGE,
+    ApprovalDecision,
+    EventEmitter,
+    HumanInputRetry,
+    HumanInTheLoop,
+    parse_decision,
 )
 
 __all__ = [
-    "Service",
-    "Module",
+    # Entity-based tools
+    "Entity",
+    "EntitySource",
     "ToToolManager",
-    "TTMBuilder",
+    "ToToolManagerCapability",
+    # Class-based services
+    "Service",
+    # Middleware
     "Middleware",
     "ToolMiddleware",
-    "NodeMiddleware",
-    "GraphMiddlewareRunner",
+    # Filters / type aliases
+    "Include",
+    "Exclude",
+    "MethodsType",
+    "ApprovalRequiredFunc",
+    # Human-in-the-loop
     "EventEmitter",
     "HumanInTheLoop",
+    "HumanInputRetry",
+    "ApprovalDecision",
+    "parse_decision",
+    "DENIED_MESSAGE",
+    "MAX_RETRIES_MESSAGE",
+    "HumanInTheLoopCapability",
+    "ToolApprovalRequest",
     "HumanInTheLoopMiddleware",
     "HumanInTheLoopToolMiddleware",
-    "HumanInputRetry",
+    # Exceptions
     "TTMError",
     "ConfigurationError",
-    "InvalidResourceTypeError",
+    "InvalidSourceError",
+    "UnknownEntityMethodError",
+    "ToolNameConflictError",
     "SelfDisableMiddlewareError",
     "ServiceError",
-    "ServiceNotFoundError",
-    "ServiceAlreadyRegisteredError",
-    "DependencyNotSetError",
-    "ModuleError",
-    "ModuleAlreadyRegisteredError",
-    "AgentError",
-    "AgentNotBuiltError",
-    "AgentAlreadyBuiltError",
     "MiddlewareError",
-    "MiddlewareNotInitializedError",
-    "MiddlewareTargetMismatchError",
-    "BuilderError",
-    "ToToolManagerAlreadyRegisteredError",
-    "ToToolManagerNotFoundError",
-    "FastMCPNotInstalledError",
+    "InvalidMiddlewareError",
+    "HitlError",
+    "InvalidApprovalDecisionError",
 ]
 
-
-__version__ = "0.9.6"
+__version__ = "1.0.0"
