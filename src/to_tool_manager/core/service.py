@@ -32,22 +32,23 @@ class Service:
 
     A service is not a pydantic-ai type by itself: call
     :meth:`build_as_capability` to obtain a ``Capability`` to attach to an
-    ``Agent``. The capability owns the live instance (created from the class
-    with ``args``/``kwargs`` or the instance passed as ``service``), so tools
-    call it directly and no dependency container or ``deps`` passing is needed.
+    ``Agent``. The capability owns the live instance (the instance passed as
+    ``service`` or one created by calling a zero-argument class once), so
+    tools call it directly and no dependency container or ``deps`` passing is
+    needed.
 
-    Precondition: ``service`` is a class or an already-created instance; its
-    public methods may be sync or async and must be declared in its own body
-    (inherited methods are not discovered). When ``service`` is an instance,
-    ``args`` and ``kwargs`` must be empty.
+    Precondition: ``service`` is a class with a zero-argument constructor or
+    an already-created instance; its public methods may be sync or async and
+    must be declared in its own body (inherited methods are not discovered).
     Postcondition: :meth:`build_as_capability` returns a ``Capability`` with
     one tool per allowed method; :attr:`instance` exposes the live instance.
 
     Args:
         name: Unique service identifier. Used as the ``Capability`` id and as
             the namespace in wrapper ``__qualname__`` values.
-        service: Class to wrap (instantiated once as ``service(*args, **kwargs)``
-            on first :attr:`instance` access) or a ready instance.
+        service: Ready instance to wrap, or a class (called once as
+            ``service()`` on first :attr:`instance` access; pass an instance
+            directly when the constructor needs arguments).
         instructions: Guidance for the LLM about when to use this service.
             Optional; ``None`` adds no instructions.
         middleware: Decorator-style middlewares for this service. Plain
@@ -60,8 +61,6 @@ class Service:
         include: Method names to expose. When set, only these methods are
             discovered.
         exclude: Method names to skip. Applied after ``include``.
-        args: Positional arguments for ``service.__init__``.
-        kwargs: Keyword arguments for ``service.__init__``.
         defer_loading: When ``True``, the capability's tools are deferred and
             the model must load the capability first. Defaults to ``False``
             so the tools are immediately available.
@@ -80,8 +79,7 @@ class Service:
         SelfDisableMiddlewareError: If ``disable_middlewares`` names one of
             this service's own middlewares.
         ConfigurationError: If ``approval_required_func`` is neither callable
-            nor ``None``, or if ``args``/``kwargs`` are given with a ready
-            instance.
+            nor ``None``.
     """
 
     name: str
@@ -91,8 +89,6 @@ class Service:
     disable_middlewares: tuple[str, ...] = field(default_factory=tuple)
     include: MethodsType | Include | None = None
     exclude: MethodsType | Exclude | None = None
-    args: tuple[Any, ...] = field(default_factory=tuple)
-    kwargs: dict[str, Any] = field(default_factory=dict)
     defer_loading: bool = False
     requires_approval: bool = False
     approval_required_func: ApprovalRequiredFunc | None = None
@@ -108,23 +104,19 @@ class Service:
                 "'approval_required_func' must be callable or None, got "
                 f"'{type(self.approval_required_func).__name__}'."
             )
-        if not isinstance(self.service, type) and (self.args or self.kwargs):
-            raise ConfigurationError(
-                "'args' and 'kwargs' are only valid when 'service' is a class."
-            )
 
     @property
     def instance(self) -> Any:
         """Live service instance.
 
         When ``service`` is a class, it is instantiated once on first access
-        as ``service(*args, **kwargs)`` and reused afterwards. When
-        ``service`` is already an instance, that instance is returned as-is.
+        as ``service()`` and reused afterwards. When ``service`` is already an
+        instance, that instance is returned as-is.
         """
         if not isinstance(self.service, type):
             return self.service
         if self._instance is None:
-            self._instance = self.service(*self.args, **self.kwargs)
+            self._instance = self.service()
         return self._instance
 
     def _service_class(self) -> type:

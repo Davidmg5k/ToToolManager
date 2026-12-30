@@ -185,9 +185,10 @@ copying or dependency container involved.
 
 ### Classes with dependencies (Service)
 
-When the class needs constructor arguments (or you already have a live
-instance), declare a `Service`. The capability owns the live instance, so no
-dependency container or `deps` argument is needed:
+Declare a `Service` with a ready instance (for classes that take constructor
+arguments) or with the class itself when it has a zero-argument constructor.
+The capability owns the live instance, so no dependency container or `deps`
+argument is needed:
 
 ```python
 from pydantic_ai import Agent
@@ -211,9 +212,8 @@ class UserService:
 
 service = Service(
     name="users",                        # capability id
-    service=UserService,
+    service=UserService("acme"),         # ready instance owned by the capability
     instructions="User management for the current tenant.",
-    args=("acme",),                      # forwarded to UserService.__init__
 )
 
 agent = Agent(
@@ -226,8 +226,9 @@ print(result.output)                     # "Created ana | ['ana']"
 print(service.instance.users)            # {'ana': 'acme'}
 ```
 
-You can also pass an already-built instance as `service=UserService("acme")`;
-inspect it at any time through `service.instance`.
+When the constructor takes no arguments you can pass the class itself
+(`service=UserService`); the capability creates it once on first use. Inspect
+the live instance at any time through `service.instance`.
 
 ## How it works
 
@@ -621,20 +622,19 @@ layer instead.
 
 ## Service
 
-`Service` declares one class whose public methods become tools.
+`Service` declares one class (or ready instance) whose public methods become
+tools.
 
 ```python
 from to_tool_manager import Service
 
 service = Service(
     name="orders",
-    service=OrderService,
+    service=OrderService(db, region="eu"),   # ready instance
     instructions="Order management.",
     middleware=[Audit()],
     include=["create", "list"],
     exclude=["list"],
-    args=(db,),
-    kwargs={"region": "eu"},
     defer_loading=False,
     requires_approval=False,
     approval_required_func=None,
@@ -644,14 +644,12 @@ service = Service(
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | required | Capability id and wrapper namespace |
-| `service` | `type \| object` | required | Class to wrap (instantiated once with `args`/`kwargs`) or a ready instance |
+| `service` | `type \| object` | required | Ready instance to wrap, or a class with a zero-argument constructor (called once as `service()`) |
 | `instructions` | `str \| None` | `None` | Guidance for the LLM |
 | `middleware` | `list[Middleware] \| None` | `[]` | Applied to the allowed methods |
 | `disable_middlewares` | `tuple[str, ...]` | `()` | Names of outer-layer middleware to skip |
 | `include` | `MethodsType \| Include \| None` | `None` | Only these methods are exposed |
 | `exclude` | `MethodsType \| Exclude \| None` | `None` | Methods to skip (applied after `include`) |
-| `args` | `tuple` | `()` | Positional args for `service.__init__` (only when `service` is a class) |
-| `kwargs` | `dict` | `{}` | Keyword args for `service.__init__` (only when `service` is a class) |
 | `defer_loading` | `bool` | `False` | When `True`, tools stay hidden until the model loads the capability |
 | `requires_approval` | `bool` | `False` | Every exposed method requires human approval before running |
 | `approval_required_func` | `ApprovalRequiredFunc \| None` | `None` | Predicate `(ctx, tool_def, args) -> bool` deciding approval per call |
@@ -667,10 +665,10 @@ Methods and attributes:
   set, the tools are exposed through a `FunctionToolset` wrapped in
   `ApprovalRequiredToolset`.
 - `instance` (property) → the live service instance. When `service` is a
-  class it is instantiated once on first access as
-  `service(*args, **kwargs)` and reused; when `service` is already an
-  instance, that instance is returned as-is. Tools are bound to it and
-  `build_as_capability()` forces its creation eagerly.
+  class it is instantiated once on first access as `service()` and reused;
+  when `service` is already an instance, that instance is returned as-is.
+  Tools are bound to it and `build_as_capability()` forces its creation
+  eagerly.
 - `add_middleware(middleware)` → appends a middleware (creating the list when
   it was `None`); validates type and self-disable rules.
 
@@ -678,8 +676,6 @@ Validation at construction:
 
 - a non-`Middleware` in `middleware` raises `InvalidMiddlewareError`,
 - a non-callable `approval_required_func` raises `ConfigurationError`,
-- `args` or `kwargs` with an already-built instance raises
-  `ConfigurationError`,
 - a name in `disable_middlewares` that matches one of the service's own
   middleware raises `SelfDisableMiddlewareError`.
 
@@ -692,7 +688,7 @@ object directly and the agent needs no `deps_type` or `deps=` argument:
 from pydantic_ai import Agent
 from to_tool_manager import Service
 
-service = Service(name="users", service=UserService, args=("acme",))
+service = Service(name="users", service=UserService("acme"))
 agent = Agent("openai:gpt-4o", capabilities=[service.build_as_capability()])
 
 agent.run_sync("Create the user ana")
@@ -1030,7 +1026,7 @@ TTMError
 | `SelfDisableMiddlewareError` | `disable_middlewares` or `add_middleware` disables a middleware declared on the same service | mentions the middleware name; attribute `middleware_name` |
 | `InvalidMiddlewareError` | A middleware list contains a non-`Middleware` object | `Expected a Middleware instance, got '<type>'.`; attribute `got_type` |
 | `InvalidApprovalDecisionError` | HITL logic returned anything other than `None`, a `bool`, `ToolApproved` or `ToolDenied` | `HITL logic must return None, a bool, ToolApproved or ToolDenied; got '<type>'.`; attribute `got_type` |
-| `ConfigurationError` (direct) | `approval_required_func` is neither callable nor `None`, or `args`/`kwargs` are given with a ready instance | `'approval_required_func' must be callable or None, got '<type>'.` / `'args' and 'kwargs' are only valid when 'service' is a class.` |
+| `ConfigurationError` (direct) | `approval_required_func` is neither callable nor `None` | `'approval_required_func' must be callable or None, got '<type>'.` |
 
 `ConfigurationError`, `ServiceError`, `MiddlewareError` and `HitlError` are the
 intermediate categories; `HumanInputRetry` is raised by your HITL logic and is
@@ -1302,8 +1298,8 @@ Version 1.0.0 redesigns the library around pydantic-ai capabilities.
   sub-agents, skills and MCP export (`to_mcp_tool`) were removed.
 - **`Service` exposes `build_as_capability()`** returning a pydantic-ai
   `Capability` that owns the live service instance (`Service.instance`),
-  instantiated once from `args`/`kwargs` or accepted ready-made as
-  `service=...`. `include`, `exclude`, plain `Middleware` and
+  accepted ready-made as `service=...` or created once from a zero-argument
+  class. `include`, `exclude`, plain `Middleware` and
   `disable_middlewares` are all honored. `defer_loading=True` reproduces lazy
   tool loading.
 - **Middleware** is unchanged in spirit: subclass `Middleware` or

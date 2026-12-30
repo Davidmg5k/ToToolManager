@@ -1,8 +1,8 @@
 """02 - Classes with dependencies (Service) as agent tools.
 
-A ``Service`` declares a class whose public methods become tools. The class is
-instantiated with your arguments and the resulting capability owns the live
-instance (also exposed as ``service.instance``). Methods may be sync or async.
+A ``Service`` declares a class (or a ready instance) whose public methods
+become tools. The capability owns the live instance (also exposed as
+``service.instance``). Methods may be sync or async.
 
 Run from the repository root::
 
@@ -56,10 +56,9 @@ class PrintCalls(Middleware):
 async def main() -> None:
     service = Service(
         name="users",  # capability id
-        service=UserService,
+        service=UserService("acme"),  # ready instance owned by the capability
         instructions="User management for the current tenant.",
         middleware=[PrintCalls()],
-        args=("acme",),  # forwarded to UserService.__init__
     )
 
     agent = Agent(

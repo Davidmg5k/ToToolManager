@@ -67,8 +67,8 @@ standard pydantic-ai capabilities instead of orchestrating agents itself.
   `ToToolManagerCapability` can be subclassed to override the same hooks.
 - `Service.build_as_capability(middleware=None)` returning a pydantic-ai
   `Capability` that owns the live service instance (`Service.instance`),
-  instantiated once from `args`/`kwargs` or accepted ready-made as
-  `service=...`; `Service.defer_loading` opts into lazy tool loading.
+  accepted ready-made as `service=...` or created once from a zero-argument
+  class; `Service.defer_loading` opts into lazy tool loading.
 - Typed exception hierarchy rooted at `TTMError`: `ConfigurationError`
   (`InvalidSourceError`, `UnknownEntityMethodError`, `ToolNameConflictError`,
   `SelfDisableMiddlewareError`), `ServiceError` and `MiddlewareError`

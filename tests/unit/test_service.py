@@ -322,14 +322,10 @@ class TestServiceBuildAsCapability:
 
 
 class TestServiceInstance:
-    def test_instance_created_from_class_with_args(self):
-        service = _make_service(args=("pre-",))
+    def test_instance_created_from_zero_arg_class(self):
+        service = _make_service()
         assert isinstance(service.instance, UserService)
-        assert service.instance.prefix == "pre-"
-
-    def test_keyword_arguments_forwarded(self):
-        service = _make_service(kwargs={"prefix": "kw-"})
-        assert service.instance.prefix == "kw-"
+        assert service.instance.prefix == ""
 
     def test_class_instance_is_created_once_and_reused(self):
         service = _make_service()
@@ -349,15 +345,6 @@ class TestServiceInstance:
         tool = {t.name: t for t in service.build_as_capability().tools}["create"]
         assert tool.function(name="ana") == "Created ana"
         assert instance.users == {"ana": "ready-ana"}
-
-    def test_args_with_ready_instance_raises(self):
-        with pytest.raises(ConfigurationError) as exc_info:
-            _make_service(service=UserService(), args=("x",))
-        assert "only valid when 'service' is a class" in str(exc_info.value)
-
-    def test_kwargs_with_ready_instance_raises(self):
-        with pytest.raises(ConfigurationError):
-            _make_service(service=UserService(), kwargs={"prefix": "x"})
 
 
 class TestServiceApproval:

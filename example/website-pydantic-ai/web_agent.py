@@ -87,9 +87,8 @@ def build_agent(
     """
     service = Service(
         name="tasks",
-        service=TaskService,
+        service=TaskService(store),
         instructions=INSTRUCTIONS,
-        args=(store,),
         approval_required_func=requires_approval,
     )
 
