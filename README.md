@@ -1312,6 +1312,11 @@ Version 1.0.0 redesigns the library around pydantic-ai capabilities.
 - **Dependencies** are narrowed to `pydantic-ai-slim`; provider extras are
   installed explicitly.
 
+## Contributors
+
+- David Martínez Guerrero ([@Davidmg5k](https://github.com/Davidmg5k)) - author and maintainer
+- [Conectar Wali SAS](https://conectarwalisas.com.co/)
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).
