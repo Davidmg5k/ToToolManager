@@ -71,6 +71,10 @@ show_missing = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Package tests only. The examples are a separate uv workspace member with
+# their own dependencies and are tested with `uv run --directory example pytest`;
+# collecting them here would require example deps in the root/CI env.
+testpaths = ["tests"]
 # Test modules import shared fixtures as `from tests.conftest import ...`.
 # That needs the repo root importable. `python -m pytest` puts the CWD on
 # sys.path, but the `pytest` console script does not, so a bare
