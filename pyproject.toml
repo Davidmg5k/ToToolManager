@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Expose Python objects and service classes as pydantic-ai capabilities and tools, with middleware and human-in-the-loop approval"
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [
-    { name = "David Martínez Guerrero", email = "dmartinezguerrero77@gmail.com" },
+    { name = "David Martínez Guerrero", email = "david@conectarwalisas.com.co" },
     { name = "Conectar Wali SAS", email = "dev@conectarwalisas.com.co" }
 ]
 requires-python = ">=3.12"
