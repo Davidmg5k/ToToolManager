@@ -48,6 +48,9 @@ build-backend = "uv_build"
 
 [tool.uv]
 default-groups = ["dev"]
+# Transitive dependency of pydantic-ai-slim; keep the lock past
+# CVE-2026-126360 (fixed in 1.45.2) so pip-audit stays green.
+constraint-dependencies = ["opentelemetry-api>=1.45.2"]
 
 [tool.uv.workspace]
 members = [
